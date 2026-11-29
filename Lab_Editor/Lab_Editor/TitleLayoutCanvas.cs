@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 
 namespace Lab_Editor;
 
@@ -181,9 +181,13 @@ public class TitleLayoutCanvas : Panel
 
         // 使い方の案内（キャンバスは初見だと何ができるか分からないため）
         using var hint = new Font("Meiryo UI", 8.5f);
-        using var hb2 = new SolidBrush(Color.FromArgb(200, 255, 255, 255));
-        g.DrawString("ドラッグで移動 / 矢印キーで1px / Shift+矢印で10px / Shift押しながらでスナップ無効 / Ctrl+ホイールで拡大",
-                     hint, hb2, 6, ClientSize.Height - 20);
+        // 以前は白い文字を直接描いていて、明るい背景（タイトルの淡い色）の上ではほとんど読めなかった。
+        // 下に半透明の黒い帯を敷いてから白い文字を描く。
+        const string hintText = "ドラッグで移動　矢印キーで1px（Shift で10px）　Shift+ドラッグでスナップなし　Ctrl+ホイールで拡大";
+        using var hb2 = new SolidBrush(Color.FromArgb(235, 255, 255, 255));
+        using var band = new SolidBrush(Color.FromArgb(140, 0, 0, 0));
+        g.FillRectangle(band, 0, ClientSize.Height - 22, ClientSize.Width, 22);
+        g.DrawString(hintText, hint, hb2, 6, ClientSize.Height - 19);
     }
 
     private void DrawElement(Graphics g, TitleElement el)

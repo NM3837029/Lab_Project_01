@@ -70,7 +70,9 @@ partial class Form1
     private System.Windows.Forms.ToolStripButton tsbPlay = null!;          // 通常テストプレイ開始ボタン
     private System.Windows.Forms.ToolStripButton tsbTestPlayHere = null!;  // 「ここから」テストプレイ開始ボタン（クリック位置指定モード）
 
-    private System.Windows.Forms.Label lblCurrentStage = null!, lblStatus = null!, lblLayerInfo = null!;  // 編集中ステージ名／ステータスバー文言／現在レイヤー情報を表示するラベル群
+    private System.Windows.Forms.Label lblCurrentStage = null!, lblStatus = null!, lblLayerInfo = null!;
+    // ステータスバー右側の小さな表示：マウスの下の位置（列・行・座標）と拡大率／ゲーム本体が見つかったか。
+    private System.Windows.Forms.Label lblCursor = null!, lblGameExe = null!;  // 編集中ステージ名／ステータスバー文言／現在レイヤー情報を表示するラベル群
 
     // 右パネル（絵つきカードで作り直したもの。以前は TabControl＋ListBox＋色つきボタンだった）
     private RightDockTabs tabRight = null!;                       // 右側の上部タブ（タイル／配置対象／イベントリスト）
@@ -103,7 +105,7 @@ partial class Form1
         // 配布（デプロイ）の入口。
         // 仕組み自体は前から toolsuild_dist.ps1 にあったが、リポジトリ直下の
         // build_dist.bat をダブルクリックする方法しか無く、エディタからは辿り着けなかった。
-        var miDeploy = new System.Windows.Forms.ToolStripMenuItem("📦 配布用パッケージを作る(&D)...", null, btnDeployPackage_Click);
+        var miDeploy = new System.Windows.Forms.ToolStripMenuItem("配布用パッケージを作る(&D)...", null, btnDeployPackage_Click);
         var miExit = new System.Windows.Forms.ToolStripMenuItem("終了(&X)", null, (_,_) => this.Close());
         menuFile.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
             miSave,
@@ -157,10 +159,10 @@ partial class Form1
         toolStrip1 = new System.Windows.Forms.ToolStrip();
 
         // レイヤー切替ボタン（4種）。CheckOnClickでトグル式の押下状態を持たせる。Layer2（メイン）を既定でチェック済みにする。
-        tsbLayer1 = new System.Windows.Forms.ToolStripButton("Layer 1 (遠景)") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
-        tsbLayer2 = new System.Windows.Forms.ToolStripButton("Layer 2 (メイン)") { CheckOnClick = true, Checked = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
-        tsbLayer3 = new System.Windows.Forms.ToolStripButton("Layer 3 (近景)") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
-        tsbLayer4 = new System.Windows.Forms.ToolStripButton("Layer 4 (イベント)") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbLayer1 = new System.Windows.Forms.ToolStripButton("遠景") { CheckOnClick = true, ToolTipText = "遠景の層を編集（1）\nプレイヤーより奥に描かれる飾りのタイル", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbLayer2 = new System.Windows.Forms.ToolStripButton("地形") { CheckOnClick = true, Checked = true, ToolTipText = "地形の層を編集（2）\n乗れる・ぶつかるタイル", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbLayer3 = new System.Windows.Forms.ToolStripButton("近景") { CheckOnClick = true, ToolTipText = "近景の層を編集（3）\nプレイヤーより手前に描かれる飾りのタイル", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbLayer4 = new System.Windows.Forms.ToolStripButton("配置物") { CheckOnClick = true, ToolTipText = "敵・ギミック・アイテムを置く（4）\n置いてある物はドラッグで動かす（重ねて置くときは Shift+クリック）\n右クリック／右ドラッグでトリガー・開始位置・ゴール", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
 
         // 4つとも同一のクリックハンドラで処理し、押されたボタンに応じて排他的にレイヤーを切り替える。
         tsbLayer1.Click += TsbLayer_Click;
@@ -171,13 +173,13 @@ partial class Form1
         toolStripSeparator1 = new System.Windows.Forms.ToolStripSeparator();
 
         // ツール切替ボタン（ペン/消しゴム/選択）。ペンを既定でチェック済みにする。
-        tsbPen = new System.Windows.Forms.ToolStripButton("🖊ペン") { CheckOnClick = true, Checked = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
-        tsbEraser = new System.Windows.Forms.ToolStripButton("⬜消しゴム") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
-        tsbSelect = new System.Windows.Forms.ToolStripButton("🔍選択") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
-            ToolTipText = "クリックで1つ選ぶ／Ctrl+クリックで足す・外す／何も無い所からドラッグで範囲選択／選んだ物をドラッグで移動／Delete で削除" };
-        tsbFill = new System.Windows.Forms.ToolStripButton("🪣フィル") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
-            ToolTipText = "クリックした所とつながった同じタイルを、選んでいるタイルで塗りつぶす（選択範囲があれば、その中だけ）" };
-        tsbFillSel = new System.Windows.Forms.ToolStripButton("▦選択範囲を塗る") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
+        tsbPen = new System.Windows.Forms.ToolStripButton("ペン") { CheckOnClick = true, Checked = true, ToolTipText = "ペン（B）\nクリック・ドラッグで置く／右ドラッグで消す\nAlt+クリックでマップのタイルを拾う", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbEraser = new System.Windows.Forms.ToolStripButton("消しゴム") { CheckOnClick = true, ToolTipText = "消しゴム（E）", DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbSelect = new System.Windows.Forms.ToolStripButton("選択") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
+            ToolTipText = "選択（V）\nクリックで1つ選ぶ／Ctrl+クリックで足す・外す／何も無い所からドラッグで範囲選択／選んだ物をドラッグで移動／Delete で削除" };
+        tsbFill = new System.Windows.Forms.ToolStripButton("塗りつぶし") { CheckOnClick = true, DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
+            ToolTipText = "塗りつぶし（G）\nクリックした所とつながった同じタイルを、選んでいるタイルで塗りつぶす（選択範囲があれば、その中だけ）" };
+        tsbFillSel = new System.Windows.Forms.ToolStripButton("範囲を塗る") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text,
             ToolTipText = "「選択」ツールのドラッグで作った範囲を、選んでいるタイルで塗りつぶす（Delete で空にする／Esc で範囲を解除）" };
 
         tsbPen.Click += TsbTool_Click;
@@ -188,10 +190,10 @@ partial class Form1
 
         toolStripSeparator2 = new System.Windows.Forms.ToolStripSeparator();
         // 通常のテストプレイ開始ボタン（プレイヤー開始位置から開始）。
-        tsbPlay = new System.Windows.Forms.ToolStripButton("▶ プレイ") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbPlay = new System.Windows.Forms.ToolStripButton("▶ テストプレイ") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text, ToolTipText = "開始位置からテストプレイ（F5）" };
         tsbPlay.Click += btnPlay_Click;
         // 「ここから」テストプレイ開始ボタン（マップ上の任意位置をクリックしてそこから開始）。
-        tsbTestPlayHere = new System.Windows.Forms.ToolStripButton("📍 ここから") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text };
+        tsbTestPlayHere = new System.Windows.Forms.ToolStripButton("ここから…") { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text, ToolTipText = "マップをクリックした場所からテストプレイ" };
         tsbTestPlayHere.Click += btnTestPlay_Click;
 
         // ツールバーへ、レイヤー切替→区切り線→ツール切替→区切り線→プレイ系ボタンの順で登録する。
@@ -211,21 +213,43 @@ partial class Form1
         // ステージタブ：ステージ一覧・新規作成・削除・CSVインポートのコントロール群を配置する。
         lstStages = new System.Windows.Forms.ListBox { Location = new System.Drawing.Point(5, 5), Size = new System.Drawing.Size(180, 200) };
         lstStages.SelectedIndexChanged += lstStages_SelectedIndexChanged;
-        txtNewStage = new System.Windows.Forms.TextBox { Location = new System.Drawing.Point(5, 210), Size = new System.Drawing.Size(180, 23), PlaceholderText = "新ステージ名..." };
-        btnCreateStage = new System.Windows.Forms.Button { Text = "＋新規", Location = new System.Drawing.Point(5, 240), Size = new System.Drawing.Size(85, 26) };
+        txtNewStage = new System.Windows.Forms.TextBox { Location = new System.Drawing.Point(5, 210), Size = new System.Drawing.Size(180, 23), PlaceholderText = "新しいステージ名（Enter で作成）" };
+        btnCreateStage = new System.Windows.Forms.Button { Text = "新規作成", Location = new System.Drawing.Point(5, 240), Size = new System.Drawing.Size(85, 26) };
         btnCreateStage.Click += btnCreateStage_Click;
-        btnDeleteStage = new System.Windows.Forms.Button { Text = "🗑削除", Location = new System.Drawing.Point(100, 240), Size = new System.Drawing.Size(85, 26) };
+        btnDeleteStage = new System.Windows.Forms.Button { Text = "削除", Location = new System.Drawing.Point(100, 240), Size = new System.Drawing.Size(85, 26) };
         btnDeleteStage.Click += btnDeleteStage_Click;
         // 選んでいるステージの名前（ファイル名）を変える。以前は名前を変える方法が無く、作り直すしかなかった。
-        btnRenameStage = new System.Windows.Forms.Button { Text = "✎ 名前を変える", Location = new System.Drawing.Point(5, 272), Size = new System.Drawing.Size(180, 26) };
+        btnRenameStage = new System.Windows.Forms.Button { Text = "名前を変更", Location = new System.Drawing.Point(5, 272), Size = new System.Drawing.Size(180, 26) };
         btnRenameStage.Click += btnRenameStage_Click;
         btnImportCsv = new System.Windows.Forms.Button { Text = "CSVインポート", Location = new System.Drawing.Point(5, 306), Size = new System.Drawing.Size(180, 26) };
         btnImportCsv.Click += btnImportCsv_Click;
 
-        tabStages.Controls.AddRange(new System.Windows.Forms.Control[] { lstStages, txtNewStage, btnCreateStage, btnDeleteStage, btnRenameStage, btnImportCsv });
+        // ステージタブの並べ方。一覧は縦いっぱいに伸ばし（以前は高さ200px固定で、下が空いていた）、
+        // その下に「新しい名前の入力欄」と操作ボタンを置く。ボタンは文字の長さに合わせた幅にする。
+        var stageTable = new System.Windows.Forms.TableLayoutPanel { Dock = System.Windows.Forms.DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new System.Windows.Forms.Padding(4) };
+        stageTable.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100f));
+        stageTable.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+        stageTable.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+        stageTable.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+        lstStages.Dock = System.Windows.Forms.DockStyle.Fill;
+        lstStages.IntegralHeight = false;
+        txtNewStage.Dock = System.Windows.Forms.DockStyle.Fill;
+        txtNewStage.Margin = new System.Windows.Forms.Padding(0, 6, 0, 2);
+        var stageButtons = new System.Windows.Forms.FlowLayoutPanel { AutoSize = true, Dock = System.Windows.Forms.DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty };
+        foreach (var b in new[] { btnCreateStage, btnRenameStage, btnDeleteStage, btnImportCsv })
+        {
+            b.AutoSize = true; b.Size = new System.Drawing.Size(0, 0);
+            b.Margin = new System.Windows.Forms.Padding(0, 2, 4, 2);
+            stageButtons.Controls.Add(b);
+        }
+        btnImportCsv.Text = "CSVから読み込む...";
+        stageTable.Controls.Add(lstStages, 0, 0);
+        stageTable.Controls.Add(txtNewStage, 0, 1);
+        stageTable.Controls.Add(stageButtons, 0, 2);
+        tabStages.Controls.Add(stageTable);
 
         // マップ設定タブ：マップサイズ変更セクション
-        var lblSize = new System.Windows.Forms.Label { Text = "📐 マップサイズ", Font = FB, Location = new System.Drawing.Point(5, 5), Size = new System.Drawing.Size(170, 20) };
+        var lblSize = new System.Windows.Forms.Label { Text = "マップの大きさ（マス）", Font = FB, Location = new System.Drawing.Point(5, 5), Size = new System.Drawing.Size(170, 20) };
         var lblW = new System.Windows.Forms.Label { Text = "W:", Location = new System.Drawing.Point(5, 27), Size = new System.Drawing.Size(20, 18) };
         numMapW = new System.Windows.Forms.NumericUpDown { Location = new System.Drawing.Point(27, 25), Size = new System.Drawing.Size(55, 23), Minimum = 10, Maximum = 500, Value = 80 };
         var lblH = new System.Windows.Forms.Label { Text = "H:", Location = new System.Drawing.Point(87, 27), Size = new System.Drawing.Size(20, 18) };
@@ -234,7 +258,7 @@ partial class Form1
         btnResize.Click += btnResize_Click;
 
         // マップ設定タブ：プレイヤー初期設定セクション（開始座標・アクション許可・ジャンプ力/移動速度）
-        var lblPlayer = new System.Windows.Forms.Label { Text = "⚙ プレイヤー設定", Font = FB, Location = new System.Drawing.Point(5, 85), Size = new System.Drawing.Size(170, 20) };
+        var lblPlayer = new System.Windows.Forms.Label { Text = "プレイヤー", Font = FB, Location = new System.Drawing.Point(5, 85), Size = new System.Drawing.Size(170, 20) };
         var lblSX = new System.Windows.Forms.Label { Text = "開始X:", Location = new System.Drawing.Point(5, 110), Size = new System.Drawing.Size(42, 18) };
         numStartX = new System.Windows.Forms.NumericUpDown { Location = new System.Drawing.Point(48, 108), Size = new System.Drawing.Size(65, 23), Maximum = 9999, Value = 48 };
         numStartX.ValueChanged += PlayerSetting_Changed;
@@ -265,15 +289,17 @@ partial class Form1
         tabMapProps.AutoScroll = true;
 
         // 編集ツール許可設定セクション：ゲーム中にどの編集ツールを使用可能にするかのチェックボックス群（すべて既定で許可）。
-        var lblEditTools = new System.Windows.Forms.Label { Text = "🎬 編集ツール設定（許可）", Font = FB, Location = new System.Drawing.Point(5, 310), Size = new System.Drawing.Size(200, 20) };
+        var lblEditTools = new System.Windows.Forms.Label { Text = "使える編集ツール", Font = FB, Location = new System.Drawing.Point(5, 310), Size = new System.Drawing.Size(200, 20) };
         chkEditRewind = new System.Windows.Forms.CheckBox { Text = "巻き戻し", Location = new System.Drawing.Point(5, 332), Size = new System.Drawing.Size(180, 20), Checked = true };
         chkEditRewind.CheckedChanged += PlayerSetting_Changed;
         chkEditPause = new System.Windows.Forms.CheckBox { Text = "一時停止", Location = new System.Drawing.Point(5, 354), Size = new System.Drawing.Size(180, 20), Checked = true };
         chkEditPause.CheckedChanged += PlayerSetting_Changed;
         chkEditFastForward = new System.Windows.Forms.CheckBox { Text = "早送り", Location = new System.Drawing.Point(5, 376), Size = new System.Drawing.Size(180, 20), Checked = true };
         chkEditFastForward.CheckedChanged += PlayerSetting_Changed;
-        chkEditScreenFx = new System.Windows.Forms.CheckBox { Text = "画面エフェクト(ズーム/明暗/色)", Location = new System.Drawing.Point(5, 398), Size = new System.Drawing.Size(200, 20), Checked = true };
+        chkEditScreenFx = new System.Windows.Forms.CheckBox { Text = "画面エフェクト", Location = new System.Drawing.Point(5, 398), Size = new System.Drawing.Size(200, 20), Checked = true };
         chkEditScreenFx.CheckedChanged += PlayerSetting_Changed;
+        // 項目名は短くし（左パネルの幅に収まるように）、中身（ズーム・明暗・色）は吹き出しで見せる。
+        new System.Windows.Forms.ToolTip().SetToolTip(chkEditScreenFx, "ズーム・明暗・色の変更");
         chkEditObjectEdit = new System.Windows.Forms.CheckBox { Text = "個別オブジェクト編集", Location = new System.Drawing.Point(5, 420), Size = new System.Drawing.Size(180, 20), Checked = true };
         chkEditObjectEdit.CheckedChanged += PlayerSetting_Changed;
         // 「個別オブジェクト編集」が禁止なら中身の操作も全部使えないので、そのときは下の10個を灰色にする
@@ -318,7 +344,7 @@ partial class Form1
         chkEditCut.CheckedChanged += PlayerSetting_Changed;
 
         // 編集コスト設定セクション：編集ツール使用に伴うコストゲージの経済設定（最大値・自然回復・各種消費量）。
-        var lblEditCost = new System.Windows.Forms.Label { Text = "💰 編集コスト設定", Font = FB, Location = new System.Drawing.Point(5, 590), Size = new System.Drawing.Size(200, 20) };
+        var lblEditCost = new System.Windows.Forms.Label { Text = "編集コスト", Font = FB, Location = new System.Drawing.Point(5, 590), Size = new System.Drawing.Size(200, 20) };
 
         // コストゲージの最大値。
         var lblEcMax = new System.Windows.Forms.Label { Text = "最大値:", Location = new System.Drawing.Point(5, 614), Size = new System.Drawing.Size(115, 18) };
@@ -379,25 +405,134 @@ partial class Form1
         numEditCutPerTile = new System.Windows.Forms.NumericUpDown { Location = new System.Drawing.Point(120, 900), Size = new System.Drawing.Size(60, 23), DecimalPlaces = 1, Increment = 0.1m, Maximum = 999, Value = 1.2m };
         numEditCutPerTile.ValueChanged += PlayerSetting_Changed;
 
-        // マップ設定タブへ、上記で組み立てた全コントロールをまとめて登録する。
-        tabMapProps.Controls.AddRange(new System.Windows.Forms.Control[] {
-            lblSize, lblW, numMapW, lblH, numMapH, btnResize,
-            lblPlayer, lblSX, numStartX, lblSY, numStartY,
-            chkDoubleJump, chkDash, chkFireball, chkFly,
-            lblJP, numJumpPower, lblSp, numSpeed,
-            lblEditTools, chkEditRewind, chkEditPause, chkEditFastForward, chkEditScreenFx, chkEditObjectEdit, chkEditCut,
-            chkObjOps[0], chkObjOps[1], chkObjOps[2], chkObjOps[3], chkObjOps[4],
-            chkObjOps[5], chkObjOps[6], chkObjOps[7], chkObjOps[8], chkObjOps[9],
-            lblEditCost,
-            lblEcMax, numEditMaxCost, lblEcRegen, numEditRegen,
-            lblEcDrainRewind, numEditDrainRewind, lblEcDrainPause, numEditDrainPause,
-            lblEcDrainFF, numEditDrainFF, lblEcDrainScreenFx, numEditDrainScreenFx,
-            lblEcFlatColorCycle, numEditFlatColorCycle, lblEcFlatMenuToggle, numEditFlatMenuToggle,
-            lblEcFlatSpeedChange, numEditFlatSpeedChange, lblEcFlatDirectionFlip, numEditFlatDirectionFlip,
-            lblEcFlatResetAll, numEditFlatResetAll,
-            lblEcFlatCutCreate, numEditFlatCutCreate,
-            lblEcCutPerTile, numEditCutPerTile
-        });
+        // マップ設定タブの並べ方。
+        // 以前は全部を絶対座標（Location/Size）で置いていたため、ラベルの幅が足りずに
+        // 「巻き戻し」「一時停止」「開始X」などの文字が途中で切れていた。
+        // いまは「左＝項目名、右＝入力欄」の2列の表（TableLayoutPanel）に入れ、文字の長さに合わせて幅を決める。
+        // 編集コストの細かい数値（12個）は普段触らないので、見出しをクリックしたときだけ開く。
+        var mapTable = new System.Windows.Forms.TableLayoutPanel
+        {
+            // 幅は中身に合わせる（Dock=Top だとタブの幅に縛られ、狭いときに右の入力欄が切れた）。
+            // はみ出すときは、タブ（AutoScroll）に横スクロールが出る。
+            Location = new System.Drawing.Point(0, 0), AutoSize = true, AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink, ColumnCount = 2,
+            Padding = new System.Windows.Forms.Padding(4, 4, 4, 8),
+        };
+        mapTable.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.AutoSize));
+        mapTable.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.AutoSize));
+
+        // 1行を足す小さな関数たち。どれも AutoSize の行になる（中身を隠せば行も縮む）。
+        // 見出し：2列ぶんにまたがる太字。上に少し間をあける。
+        void AddHeading(System.Windows.Forms.Control c)
+        {
+            c.AutoSize = true; c.Font = FB; c.Margin = new System.Windows.Forms.Padding(0, 10, 0, 2);
+            mapTable.Controls.Add(c, 0, mapTable.RowCount); mapTable.SetColumnSpan(c, 2); mapTable.RowCount++;
+        }
+        // 項目名と入力欄の組。
+        void AddPair(System.Windows.Forms.Label l, System.Windows.Forms.Control input)
+        {
+            l.AutoSize = true; l.Anchor = System.Windows.Forms.AnchorStyles.Left; l.Margin = new System.Windows.Forms.Padding(8, 4, 6, 4);
+            input.Anchor = System.Windows.Forms.AnchorStyles.Left; input.Width = 70;
+            mapTable.Controls.Add(l, 0, mapTable.RowCount); mapTable.Controls.Add(input, 1, mapTable.RowCount); mapTable.RowCount++;
+        }
+        // 2列ぶんにまたがる1行（チェックボックスや、横に並べた入力欄のまとまり）。
+        void AddWide(System.Windows.Forms.Control c, int indent = 8)
+        {
+            c.Margin = new System.Windows.Forms.Padding(indent, 2, 0, 2);
+            if (c is System.Windows.Forms.CheckBox) c.AutoSize = true;
+            mapTable.Controls.Add(c, 0, mapTable.RowCount); mapTable.SetColumnSpan(c, 2); mapTable.RowCount++;
+        }
+        // 横に並べるまとまり（幅・高さ、開始位置の X・Y など）。
+        System.Windows.Forms.FlowLayoutPanel Row(params System.Windows.Forms.Control[] cs)
+        {
+            var f = new System.Windows.Forms.FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = System.Windows.Forms.Padding.Empty };
+            foreach (var c in cs)
+            {
+                if (c is System.Windows.Forms.Label lb) { lb.AutoSize = true; lb.Margin = new System.Windows.Forms.Padding(0, 6, 4, 0); }
+                else c.Margin = new System.Windows.Forms.Padding(0, 2, 10, 2);
+                f.Controls.Add(c);
+            }
+            return f;
+        }
+
+        lblSize.Text = "マップの大きさ（マス）";
+        lblW.Text = "幅"; lblH.Text = "高さ";
+        numMapW.Width = 64; numMapH.Width = 56;
+        btnResize.Text = "大きさを変える"; btnResize.AutoSize = true; btnResize.Size = new System.Drawing.Size(0, 0);
+        AddHeading(lblSize);
+        AddWide(Row(lblW, numMapW, lblH, numMapH));
+        AddWide(btnResize);
+
+        lblPlayer.Text = "プレイヤー";
+        lblSX.Text = "開始位置 X"; lblSY.Text = "開始位置 Y";
+        AddHeading(lblPlayer);
+        AddPair(lblSX, numStartX);
+        AddPair(lblSY, numStartY);
+        AddWide(chkDoubleJump); AddWide(chkDash); AddWide(chkFireball); AddWide(chkFly);
+        lblJP.Text = "ジャンプ力"; lblSp.Text = "移動速度";
+        AddPair(lblJP, numJumpPower);
+        AddPair(lblSp, numSpeed);
+
+        lblEditTools.Text = "使える編集ツール";
+        AddHeading(lblEditTools);
+        AddWide(chkEditRewind); AddWide(chkEditPause); AddWide(chkEditFastForward); AddWide(chkEditScreenFx); AddWide(chkEditObjectEdit);
+        // 「個別オブジェクト編集」の中の10操作は、2列で少し右へ下げて親子関係を見せる。
+        var opsGrid = new System.Windows.Forms.TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = System.Windows.Forms.Padding.Empty };
+        for (int i = 0; i < chkObjOps.Length; i++)
+        {
+            chkObjOps[i].AutoSize = true;
+            chkObjOps[i].Margin = new System.Windows.Forms.Padding(0, 1, 12, 1);
+            opsGrid.Controls.Add(chkObjOps[i], i % 2, i / 2);
+        }
+        AddWide(opsGrid, 20);
+        AddWide(chkEditCut);
+
+        // 編集コスト：見出しを押すと開閉する。閉じているときは中身の行が縮んで見えなくなる。
+        var costRows = new System.Collections.Generic.List<System.Windows.Forms.Control>();
+        var btnCostToggle = new System.Windows.Forms.CheckBox
+        {
+            Appearance = System.Windows.Forms.Appearance.Button, FlatStyle = System.Windows.Forms.FlatStyle.Flat,
+            Text = "▸ 編集コスト（細かい数値）", AutoSize = true, Font = FB,
+        };
+        btnCostToggle.FlatAppearance.BorderSize = 0;
+        btnCostToggle.FlatAppearance.CheckedBackColor = System.Drawing.SystemColors.Control;
+        AddHeading(btnCostToggle);
+        lblEditCost.Visible = false; // 以前の見出しは、開閉ボタンが兼ねるので使わない
+        void AddCost(System.Windows.Forms.Label l, System.Windows.Forms.Control n)
+        {
+            l.Text = l.Text.TrimEnd(':', '：');
+            AddPair(l, n); costRows.Add(l); costRows.Add(n);
+        }
+        AddCost(lblEcMax, numEditMaxCost); AddCost(lblEcRegen, numEditRegen);
+        AddCost(lblEcDrainRewind, numEditDrainRewind); AddCost(lblEcDrainPause, numEditDrainPause);
+        AddCost(lblEcDrainFF, numEditDrainFF); AddCost(lblEcDrainScreenFx, numEditDrainScreenFx);
+        AddCost(lblEcFlatColorCycle, numEditFlatColorCycle); AddCost(lblEcFlatMenuToggle, numEditFlatMenuToggle);
+        AddCost(lblEcFlatSpeedChange, numEditFlatSpeedChange); AddCost(lblEcFlatDirectionFlip, numEditFlatDirectionFlip);
+        AddCost(lblEcFlatResetAll, numEditFlatResetAll); AddCost(lblEcFlatCutCreate, numEditFlatCutCreate);
+        AddCost(lblEcCutPerTile, numEditCutPerTile);
+        // 項目名は短くし、単位（1秒あたり／1回あたり／1マスあたり）を「/秒」「/回」「/マス」で示す。
+        lblEcMax.Text = "ゲージの最大";
+        lblEcRegen.Text = "回復 /秒";
+        lblEcDrainRewind.Text = "巻き戻し /秒";
+        lblEcDrainPause.Text = "一時停止 /秒";
+        lblEcDrainFF.Text = "早送り /秒";
+        lblEcDrainScreenFx.Text = "画面効果 /秒";
+        lblEcFlatColorCycle.Text = "色の切替 /回";
+        lblEcFlatMenuToggle.Text = "メニュー /回";
+        lblEcFlatSpeedChange.Text = "速さ変更 /回";
+        lblEcFlatDirectionFlip.Text = "向き反転 /回";
+        lblEcFlatResetAll.Text = "全リセット /回";
+        lblEcFlatCutCreate.Text = "カット /回";
+        lblEcCutPerTile.Text = "カット /マス";
+        foreach (var c in costRows) c.Visible = false;
+        btnCostToggle.CheckedChanged += (s, e) =>
+        {
+            mapTable.SuspendLayout();
+            foreach (var c in costRows) c.Visible = btnCostToggle.Checked;
+            btnCostToggle.Text = (btnCostToggle.Checked ? "▾" : "▸") + " 編集コスト（細かい数値）";
+            mapTable.ResumeLayout();
+        };
+
+        tabMapProps.Controls.Add(mapTable);
 
         tabLeft.Controls.Add(tabStages);
         tabLeft.Controls.Add(tabMapProps);
@@ -421,9 +556,9 @@ partial class Form1
         eventsPanel.DeleteRequested += EventsPanel_DeleteRequested;
 
         tabRight = new RightDockTabs { Dock = System.Windows.Forms.DockStyle.Fill, Font = F };
-        tabRight.AddPage("🧱 タイル", tilePanel);
-        tabRight.AddPage("👾 配置対象", placePanel);
-        tabRight.AddPage("📋 イベント", eventsPanel);
+        tabRight.AddPage("タイル", tilePanel);
+        tabRight.AddPage("配置物", placePanel);
+        tabRight.AddPage("置いた物", eventsPanel);
 
         // ===== 共通プロパティグリッド =====
         // 選択中オブジェクトのプロパティを編集するグリッド。ヘルプ欄・ツールバーは非表示にしてコンパクトに使う。
@@ -434,25 +569,37 @@ partial class Form1
             Dock = System.Windows.Forms.DockStyle.Top, Height = 30, Font = FB,
             TextAlign = System.Drawing.ContentAlignment.MiddleLeft, Padding = new System.Windows.Forms.Padding(8, 0, 0, 0),
             BackColor = System.Drawing.Color.White, ForeColor = System.Drawing.Color.FromArgb(32, 36, 42),
-            Text = "プロパティ — 何も選んでいません",
+            Text = "何も選んでいません",
         };
 
         // ===== 情報ラベル =====
-        // 編集中のステージ名を表示するラベル（濃い青字）。
-        lblCurrentStage = new System.Windows.Forms.Label { Font = new System.Drawing.Font("Meiryo UI", 9, System.Drawing.FontStyle.Bold), Text = "編集中: ---", Location = new System.Drawing.Point(6, 6), Size = new System.Drawing.Size(300, 16), ForeColor = System.Drawing.Color.DarkBlue };
-        // 現在アクティブなレイヤーの情報を表示するラベル（緑字）。
-        lblLayerInfo = new System.Windows.Forms.Label { Font = new System.Drawing.Font("Meiryo UI", 9), Text = "", Location = new System.Drawing.Point(316, 6), Size = new System.Drawing.Size(300, 16), ForeColor = System.Drawing.Color.DarkGreen };
-        // 画面最下部に表示する汎用ステータスメッセージ用ラベル。
-        lblStatus = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft, Padding = new System.Windows.Forms.Padding(6, 0, 0, 0) };
+        // 編集中のステージ名と中身の数を出すラベル。幅いっぱいに使い、足りないときは末尾を「…」で省く
+        // （以前は幅300px固定で「敵:0 ギミ」のように途中で切れていた）。
+        lblCurrentStage = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Fill, Font = FB, Text = "", AutoEllipsis = true,
+            TextAlign = System.Drawing.ContentAlignment.MiddleLeft, Padding = new System.Windows.Forms.Padding(6, 0, 0, 0), ForeColor = System.Drawing.Color.FromArgb(32, 36, 42) };
+        // いま何を編集しているか（どの層・どのツール）を右端に出すラベル。
+        lblLayerInfo = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Right, AutoSize = true, Font = F, Text = "",
+            TextAlign = System.Drawing.ContentAlignment.MiddleRight, Padding = new System.Windows.Forms.Padding(0, 5, 8, 0), ForeColor = System.Drawing.Color.FromArgb(90, 98, 108) };
+        // 画面最下部の、操作の結果や注意を出すラベル（左寄せ・残りの幅すべて）。
+        lblStatus = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleLeft, Padding = new System.Windows.Forms.Padding(6, 0, 0, 0), AutoEllipsis = true };
+        // マウスの下の位置と拡大率（例：「列 12・行 5（x 384, y 160）  100%」）。
+        lblCursor = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Right, AutoSize = true, TextAlign = System.Drawing.ContentAlignment.MiddleRight,
+            Padding = new System.Windows.Forms.Padding(12, 4, 12, 0), ForeColor = System.Drawing.Color.FromArgb(70, 76, 84) };
+        // ゲーム本体（exe）の状態。見つからないときだけ目立たせる（以前は常に赤い大きな文字で、ほかの知らせが読めなかった）。
+        lblGameExe = new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Right, AutoSize = true, TextAlign = System.Drawing.ContentAlignment.MiddleRight,
+            Padding = new System.Windows.Forms.Padding(12, 4, 8, 0), ForeColor = System.Drawing.Color.FromArgb(110, 118, 128) };
 
-        // Feature: UI改善（構造改修フェーズ2）— ステージ名/レイヤー情報を表示する帯をキャンバス上部に固定表示する。
+        // ステージ名と編集中の層を出す帯をキャンバスの上に固定する。
         pnlInfoBar = new System.Windows.Forms.Panel { Dock = System.Windows.Forms.DockStyle.Top, Height = 26 };
+        // Dock=Fill を先に、Dock=Right を後に Add する（このコードベースの決まり）。
         pnlInfoBar.Controls.Add(lblCurrentStage);
         pnlInfoBar.Controls.Add(lblLayerInfo);
 
-        // 画面下端の全幅ステータスバー（以前は地図領域の下、幅300pxのみだった）
-        pnlStatusBar = new System.Windows.Forms.Panel { Dock = System.Windows.Forms.DockStyle.Bottom, Height = 24, BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle };
+        // 画面下端の全幅ステータスバー。左＝知らせ、右＝座標・拡大率、いちばん右＝ゲーム本体の状態。
+        pnlStatusBar = new System.Windows.Forms.Panel { Dock = System.Windows.Forms.DockStyle.Bottom, Height = 24, BorderStyle = System.Windows.Forms.BorderStyle.None, BackColor = System.Drawing.Color.FromArgb(240, 241, 243) };
         pnlStatusBar.Controls.Add(lblStatus);
+        pnlStatusBar.Controls.Add(lblCursor);
+        pnlStatusBar.Controls.Add(lblGameExe);
 
         // ===== マップキャンバス =====
         // メインの編集キャンバス。MapCanvas側で発火する各種イベントをここで購読する。
@@ -508,7 +655,7 @@ partial class Form1
         {
             // フォーム表示後、各SplitContainerの実際の幅・高さを基準に分割位置を計算して設定する。
             // 最小値（Math.Max側）を設けることで、極端に小さいウィンドウでもパネルが潰れきらないようにしている。
-            splitOuter.SplitterDistance = System.Math.Max(160, (int)(splitOuter.Width * 0.18));
+            splitOuter.SplitterDistance = System.Math.Max(270, (int)(splitOuter.Width * 0.18)); // 左パネルの表が横スクロールなしで収まる幅
             // 右パネルは、絵つきカードを3列ほど並べられる幅（約320px）を既定にする。以前は230pxで、カードが1〜2列しか入らなかった。
             // プロパティ表は、よく触る項目が見える高さ（約230px）を確保する。どちらも境界線をドラッグして変えられる。
             splitCenterRight.SplitterDistance = System.Math.Max(400, splitCenterRight.Width - 330);

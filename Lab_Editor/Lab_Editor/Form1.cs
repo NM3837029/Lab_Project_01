@@ -57,6 +57,8 @@ public partial class Form1 : Form
         KeyPreview = true;
         // プロパティ表で値を変えたら、保存と「元に戻す」への登録をする（以前は、次にキャンバスを操作するまで保存されなかった）。
         propertyGrid.PropertyValueChanged += PropertyGrid_PropertyValueChanged;
+        // ショートカット・ステータスバーの座標・前回の状態の復元など（Form1.Ux.cs）。
+        InitUxConveniences();
     }
 
     // キーが押された瞬間に呼ばれる処理。矢印キー全部同時押しでのゲーム起動や、Undo/Redoのショートカットを判定する。
@@ -84,6 +86,12 @@ public partial class Form1 : Form
             }
             else if (e.KeyCode == Keys.Escape)
             {
+                // 「ここからテストプレイ」の場所待ちの最中なら、それをやめて元のツールへ戻す。
+                if (mapCanvas.CurrentMode == MapCanvas.EditMode.TestPlay)
+                {
+                    TsbTool_Click(tsbPen.Checked ? tsbPen : tsbEraser.Checked ? tsbEraser : tsbSelect.Checked ? tsbSelect : tsbFill.Checked ? tsbFill : tsbPen, EventArgs.Empty);
+                    ShowStatus("テストプレイの場所選びをやめました。");
+                }
                 mapCanvas.ClearAllSelection();
             }
         }
@@ -124,6 +132,9 @@ public partial class Form1 : Form
         if (Directory.GetFiles(stagesPath, "*.json").Length == 0) CreateNewStage("stage_01");
         // ゲーム本体(exe)が見つかるかどうかをステータスバーに表示する。
         UpdateStatus();
+        // 前回最後に開いていたステージへ戻す（Form1.Ux.cs）。
+        RestoreLastStage();
+        UpdateCursorLabel();
         // 初回起動時のみ、使い方ガイドを自動的に表示する。
         ShowFirstRunGuideIfNeeded();
     }
@@ -261,8 +272,8 @@ public partial class Form1 : Form
         if (currentStage == null) return;
         // マップ全体のピクセルサイズからキャンバスの表示サイズを引いた分だけスクロールできればよい。
         // 端に少し余裕(+50)を持たせて、マップの右端・下端がキャンバスちょうどに来ても窮屈にならないようにしている。
-        int maxX = Math.Max(0, currentStage.MapW * MapCanvas.TILE_SIZE - mapCanvas.Width + 50);
-        int maxY = Math.Max(0, currentStage.MapH * MapCanvas.TILE_SIZE - mapCanvas.Height + 50);
+        int maxX = Math.Max(0, currentStage.MapW * mapCanvas.TileSize - mapCanvas.Width + 50);
+        int maxY = Math.Max(0, currentStage.MapH * mapCanvas.TileSize - mapCanvas.Height + 50);
         hScrollMap.Maximum = maxX + hScrollMap.LargeChange;
         vScrollMap.Maximum = maxY + vScrollMap.LargeChange;
         // マップサイズが縮小された場合など、現在のスクロール位置が新しい可動範囲を超えていたら丸め込む。
@@ -375,6 +386,7 @@ public partial class Form1 : Form
             currentStage = historyMgr.Undo();
             mapCanvas.Stage = currentStage;
             mapCanvas.Invalidate();
+            SyncStartFieldsFromStage(); // 戻した状態の開始位置を、左パネルの数値にも映す
             // 取り消した後の状態をファイルにも保存し、イベント一覧の表示も最新化する。
             SaveCurrentStage();
             RefreshPlacedEvents();
@@ -389,6 +401,7 @@ public partial class Form1 : Form
             currentStage = historyMgr.Redo();
             mapCanvas.Stage = currentStage;
             mapCanvas.Invalidate();
+            SyncStartFieldsFromStage(); // 戻した状態の開始位置を、左パネルの数値にも映す
             SaveCurrentStage();
             RefreshPlacedEvents();
         }
@@ -466,7 +479,7 @@ public partial class Form1 : Form
     private void TsbFillSel_Click(object? sender, EventArgs e)
     {
         if (!mapCanvas.FillTileSelection())
-            lblStatus.Text = "ℹ 先に「選択」ツールで、何も無い所からドラッグして範囲を作ってください。";
+            ShowStatus("先に「選択」ツール（V）で、何も無い所からドラッグして範囲を作ってください。", warn: true);
     }
 
     // イベントパレット内のラジオボタン（トリガー/開始位置/ゴール）の選択状態が変わったときの処理。
@@ -510,7 +523,11 @@ public partial class Form1 : Form
     private void UpdateStageSummary()
     {
         if (currentStage == null) return;
-        lblCurrentStage.Text = $"編集中: {currentStageFile}  ({currentStage.MapW}×{currentStage.MapH}) | 敵:{currentStage.Enemies.Count} ギミック:{currentStage.Gimmicks.Count} アイテム:{currentStage.Items.Count} トリガー:{currentStage.Triggers.Count}";
+        // 拡張子（.json）は出さない。数は「・」で区切って、ふつうの文として読めるようにする。
+        string name = Path.GetFileNameWithoutExtension(currentStageFile);
+        lblCurrentStage.Text = $"{name}　　{currentStage.MapW}×{currentStage.MapH} マス　　敵 {currentStage.Enemies.Count}・ギミック {currentStage.Gimmicks.Count}・アイテム {currentStage.Items.Count}・トリガー {currentStage.Triggers.Count}";
+        // ウィンドウのタイトルにも、いま開いているステージ名を出す（タスクバーで見分けられるように）。
+        Text = $"{name} — Lab Editor";
     }
 
     // イベントリストの項目が1回クリックされたとき。マップをその物へ飛ばして選択する
@@ -558,13 +575,13 @@ public partial class Form1 : Form
     {
         if (currentStage == null) return;
         // ゲーム内座標系（GAME_TILE単位）からエディタの描画座標系（TILE_SIZE単位）へ変換するための倍率。
-        float scale = (float)MapCanvas.TILE_SIZE / MapCanvas.GAME_TILE;
+        float scale = (float)mapCanvas.TileSize / MapCanvas.GAME_TILE;
         int px = (int)(worldX * scale);
         int py = (int)(worldY * scale);
 
         // 対象がキャンバスのちょうど中央に来るようなスクロール位置を計算し、マップ範囲外に出ないようクランプする。
-        int maxX = Math.Max(0, currentStage.MapW * MapCanvas.TILE_SIZE - mapCanvas.Width + 50);
-        int maxY = Math.Max(0, currentStage.MapH * MapCanvas.TILE_SIZE - mapCanvas.Height + 50);
+        int maxX = Math.Max(0, currentStage.MapW * mapCanvas.TileSize - mapCanvas.Width + 50);
+        int maxY = Math.Max(0, currentStage.MapH * mapCanvas.TileSize - mapCanvas.Height + 50);
         int scrollX = Math.Clamp(px - mapCanvas.Width / 2, 0, maxX);
         int scrollY = Math.Clamp(py - mapCanvas.Height / 2, 0, maxY);
 
@@ -583,9 +600,9 @@ public partial class Form1 : Form
     // フィル・範囲塗りつぶしの対象の層の名前（情報ラベル用）
     private string FillLayerLabel() => mapCanvas.FillLayer switch
     {
-        MapCanvas.TileLayer.Back => "Layer 1",
-        MapCanvas.TileLayer.Front => "Layer 3",
-        _ => "Layer 2",
+        MapCanvas.TileLayer.Back => "遠景",
+        MapCanvas.TileLayer.Front => "近景",
+        _ => "地形",
     };
 
     // 現在の編集モードに応じて、画面上部のレイヤー情報ラベル（lblLayerInfo）の文言を切り替える。
@@ -593,19 +610,19 @@ public partial class Form1 : Form
     {
         lblLayerInfo.Text = mapCanvas.CurrentMode switch
         {
-            MapCanvas.EditMode.DecoLayerBack => "Layer 1: 遠景レイヤー編集中",
-            MapCanvas.EditMode.Tile => "Layer 2: メイン（地形）編集中",
-            MapCanvas.EditMode.DecoLayerFront => "Layer 3: 近景レイヤー編集中",
-            MapCanvas.EditMode.Trigger => "Layer 4: トリガー配置（ドラッグで矩形）",
-            MapCanvas.EditMode.PlayerStart => "Layer 4: 開始位置設定",
-            MapCanvas.EditMode.Goal => "Layer 4: ゴール設定",
-            MapCanvas.EditMode.Enemy => "Layer 4: 敵の配置",
-            MapCanvas.EditMode.Gimmick => "Layer 4: ギミックの配置",
-            MapCanvas.EditMode.Item => "Layer 4: アイテムの配置",
-            MapCanvas.EditMode.TestPlay => "📍 クリックでテストプレイ開始位置を指定",
-            MapCanvas.EditMode.Fill => "フィル：クリックでつながった同じタイルを塗る（" + FillLayerLabel() + "）",
-            MapCanvas.EditMode.Select => "選択：ドラッグで範囲選択／Ctrl+クリックで追加（" + FillLayerLabel() + "）",
-            _ => "選択 / 消去 モード"
+            MapCanvas.EditMode.DecoLayerBack => "遠景 ・ ペン",
+            MapCanvas.EditMode.Tile => "地形 ・ ペン",
+            MapCanvas.EditMode.DecoLayerFront => "近景 ・ ペン",
+            MapCanvas.EditMode.Trigger => "トリガー ・ ドラッグで範囲",
+            MapCanvas.EditMode.PlayerStart => "開始位置を置く",
+            MapCanvas.EditMode.Goal => "ゴールを置く",
+            MapCanvas.EditMode.Enemy => "配置物 ・ 敵を置く",
+            MapCanvas.EditMode.Gimmick => "配置物 ・ ギミックを置く",
+            MapCanvas.EditMode.Item => "配置物 ・ アイテムを置く",
+            MapCanvas.EditMode.TestPlay => "クリックした場所からテストプレイ（Esc でやめる）",
+            MapCanvas.EditMode.Fill => FillLayerLabel() + " ・ 塗りつぶし",
+            MapCanvas.EditMode.Select => FillLayerLabel() + " ・ 選択",
+            _ => "消しゴム"
         };
     }
 
@@ -646,8 +663,7 @@ public partial class Form1 : Form
             {
                 propertyGrid.SelectedObject = null;
             }
-            lblStatus.ForeColor = Color.DimGray;
-            lblStatus.Text = $"ℹ {sel.Count}個を選択中：ドラッグで移動 ／ Delete で削除 ／ 右クリックで大きさ・編集の可否を同時に編集";
+            ShowStatus($"{sel.Count}個を選択中　ドラッグで移動・Delete で削除・右クリックでまとめて編集");
         }
     }
 
@@ -691,13 +707,15 @@ public partial class Form1 : Form
             foreach (var o in mapCanvas.SelectedObjects)
                 if (_multiIds.TryGetValue(o, out var id)) SetPlacedId(o, id);
             propertyGrid.Refresh();
-            lblStatus.ForeColor = Color.Firebrick;
-            lblStatus.Text = "⚠ 複数を選んでいる間は、IDを変えられません。";
+            ShowStatus("複数を選んでいる間は、IDを変えられません。", warn: true);
             return;
         }
         mapCanvas.Invalidate();
         if (currentStage != null)
         {
+            // マップ上で開始位置を動かした（ドラッグ・右クリック）ときは、左パネルの数値も合わせてから保存する。
+            // 保存は左パネルの数値を正として書き出すので、合わせないと動かした位置が元に戻ってしまっていた。
+            SyncStartFieldsFromStage();
             SaveCurrentStage();
             historyMgr.Push(currentStage);
         }
@@ -717,6 +735,9 @@ public partial class Form1 : Form
     {
         if (currentStage != null)
         {
+            // マップ上で開始位置を動かした（ドラッグ・右クリック）ときは、左パネルの数値も合わせてから保存する。
+            // 保存は左パネルの数値を正として書き出すので、合わせないと動かした位置が元に戻ってしまっていた。
+            SyncStartFieldsFromStage();
             SaveCurrentStage();
             historyMgr.Push(currentStage);
         }
@@ -811,6 +832,7 @@ public partial class Form1 : Form
     {
         if (_loading || currentStage == null) return;
         SaveCurrentStage();
+        mapCanvas.Invalidate(); // 開始位置の数値を変えたら、マップの P の印もすぐ動かす
     }
 
     // ===== 保存 =====
@@ -870,7 +892,9 @@ public partial class Form1 : Form
     private void btnSave_Click(object? sender, EventArgs e)
     {
         SaveCurrentStage();
-        MessageBox.Show("ステージを保存しました！", "保存完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        // 以前は「保存しました！」のダイアログが毎回出て、OK を押すまで手が止まった。
+        // ステージは編集のたびに自動で保存されているので、知らせはステータスバーに出すだけにする。
+        ShowStatus($"保存しました（{DateTime.Now:HH:mm:ss}）");
     }
 
     // ===== ステージサイズ変更 =====
@@ -893,7 +917,7 @@ public partial class Form1 : Form
         currentStage.ResizeMap(newW, newH);
         UpdateScrollBars();
         mapCanvas.Invalidate();
-        lblCurrentStage.Text = $"編集中: {currentStageFile}  ({newW}×{newH})";
+        UpdateStageSummary();
         SaveCurrentStage();
     }
 
@@ -1068,11 +1092,15 @@ public partial class Form1 : Form
     private void btnDeleteStage_Click(object? sender, EventArgs e)
     {
         if (string.IsNullOrEmpty(currentStageFile)) return;
-        if (MessageBox.Show($"「{currentStageFile}」を削除しますか？", "確認",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+        if (MessageBox.Show($"ステージ「{Path.GetFileNameWithoutExtension(currentStageFile)}」をごみ箱へ移します。よろしいですか？\n（ごみ箱から元に戻せます）", "ステージの削除",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
         {
             string path = Path.Combine(stagesPath, currentStageFile);
-            if (File.Exists(path)) File.Delete(path);
+            // 以前は File.Delete で完全に消していた。押し間違えても取り戻せるよう、ごみ箱へ移す。
+            if (File.Exists(path))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
             // 削除後は編集中のステージが無い状態に戻し、一覧を更新する。
             currentStageFile = ""; currentStage = null;
             RefreshStageList();
@@ -1209,6 +1237,7 @@ public partial class Form1 : Form
         if (currentStage == null) { MessageBox.Show("ステージを選択してください。"); return; }
         mapCanvas.CurrentMode = MapCanvas.EditMode.TestPlay;
         UpdateLayerInfo();
+        ShowStatus("マップで、テストプレイを始めたい場所をクリックしてください（Esc でやめる）。");
     }
 
     // Feature 1: 背景設定。背景レイヤー（多重スクロール背景など）を設定する専用画面を開く。
@@ -1448,9 +1477,15 @@ public partial class Form1 : Form
             // Debug と Release のどちらを起動するかは自動で選ばれるので、
             // どちらが選ばれたのかを見せておかないと「なぜかRelease版が起動する」という混乱を生む。
             string kind = exePath.Contains(@"\Release\") ? "Release" : "Debug";
-            lblStatus.Text = $"✅ ゲームエンジン検出済み ({kind} / {File.GetLastWriteTime(exePath):MM-dd HH:mm})";
-            lblStatus.ForeColor = Color.Green;
+            // 右端に小さく出すだけにする（以前は左側の知らせ欄を、緑や赤の大きな文字で常に占めていた）。
+            lblGameExe.Text = $"ゲーム：{kind} {File.GetLastWriteTime(exePath):MM/dd HH:mm}";
+            lblGameExe.ForeColor = Color.FromArgb(110, 118, 128);
         }
-        else { lblStatus.Text = "⚠ ゲームのビルドが見つかりません"; lblStatus.ForeColor = Color.Red; }
+        else
+        {
+            // 見つからないときだけ、注意の色にする。テストプレイを押したときにも、別途案内が出る。
+            lblGameExe.Text = "ゲーム本体が未ビルド";
+            lblGameExe.ForeColor = Color.FromArgb(176, 64, 32);
+        }
     }
 }

@@ -19,6 +19,9 @@ public sealed class PlacementPalettePanel : UserControl
     private readonly CardListView _list = new() { Dock = DockStyle.Fill, EmptyText = "該当する物がありません" };
     private readonly SelectionStrip _strip = new();
 
+    // 下の帯の、何も選んでいないときの案内文。既定はマップに置くときの説明。
+    public string SelectionHint { get => _strip.Hint; set { _strip.Hint = value; _strip.Invalidate(); } }
+
     private AssetDefinitions _assets = new();
     private AssetThumbs? _thumbs;
     private (AssetKind kind, string id)? _current;
@@ -194,6 +197,8 @@ public sealed class PlacementPalettePanel : UserControl
     {
         private Image? _icon;
         private string _title = "", _detail = "";
+        // 何も選んでいないときに出す案内。使う画面によって中身を変える（マップに置く画面と、アニメの対象を選ぶ画面では、すること自体が違うため）。
+        public string Hint = "置きたい物をクリックで選び、\r\nマップをクリックして置きます";
         private readonly Button _btnClear = new() { Text = "✕ 解除", FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand, Font = UiTheme.Small };
 
         public event EventHandler? ClearClicked;
@@ -230,7 +235,7 @@ public sealed class PlacementPalettePanel : UserControl
             int pad = UiTheme.S(this, 10);
             if (_icon == null)
             {
-                TextRenderer.DrawText(g, "置きたい物をクリックで選び、\r\nマップをクリックして置きます", UiTheme.Small,
+                TextRenderer.DrawText(g, Hint, UiTheme.Small,
                     new Rectangle(pad, 0, Width - pad * 2, Height), UiTheme.TextMuted,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
                 return;

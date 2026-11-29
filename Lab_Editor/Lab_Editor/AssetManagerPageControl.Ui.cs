@@ -108,7 +108,7 @@ public partial class AssetManagerPageControl
         leftBar.Controls.Add(btnTemplate);
         leftBar.Controls.Add(btnPreset);
 
-        btnSave = Kit.Btn("💾  保存して閉じる", () => { }, primary: true);
+        btnSave = Kit.Btn("保存して閉じる", () => { }, primary: true);
         btnSave.Padding = new Padding(12, 6, 12, 6);
         btnSave.Margin = new Padding(0);
         btnSave.Click += BtnSave_Click;

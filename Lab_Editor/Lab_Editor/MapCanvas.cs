@@ -11,8 +11,168 @@ namespace Lab_Editor;
 /// </summary>
 public class MapCanvas : Panel
 {
-    // エディタ画面上で1タイルを何pxとして描画するか（表示専用のサイズ）。
-    public const int TILE_SIZE = 20;
+    // 拡大率 100% のときに、エディタ画面上で1タイルを何pxとして描くか（表示専用のサイズ）。
+    // 以前は TILE_SIZE = 20 の定数で、拡大・縮小ができなかった。
+    public const int BASE_TILE_SIZE = 20;
+
+    // 拡大・縮小で使う1タイルの表示サイズの段階（px）。Ctrl+ホイール1目盛りで1段ずつ動く。
+    // 20 が 100%。小さい側は全体を見渡すため、大きい側はドット絵の細部を見るため。
+    private static readonly int[] ZoomSteps = { 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64 };
+
+    // いまの1タイルの表示サイズ（px）。描画・座標変換はすべてこの値を使う。
+    private int _tileSize = BASE_TILE_SIZE;
+    public int TileSize => _tileSize;
+
+    // いまの拡大率（%）。ステータスバーの表示用。
+    public int ZoomPercent => (int)Math.Round(_tileSize * 100.0 / BASE_TILE_SIZE);
+
+    // キャンバス自身が表示位置（スクロール・拡大率）を変えたときに知らせる。
+    // Form1 はこれを受けて、スクロールバーの範囲とつまみの位置を合わせ直す。
+    public event EventHandler? ViewChanged;
+
+    // マウスがキャンバスの上を動いたときに、その位置（タイルの列・行と、ゲーム内の座標 px）を知らせる。
+    // inside は、マップの範囲内を指しているか。ステータスバーの座標表示に使う。
+    public event EventHandler<(int col, int row, float wx, float wy, bool inside)>? CursorMoved;
+
+    // Alt+クリック（スポイト）でマップ上のタイルを拾ったときに、そのタイルIDを知らせる。
+    // Form1 はこれを受けて、パレットの選択とペンツールへの切り替えを行う。
+    public event EventHandler<int>? TilePickedFromMap;
+
+    // つかんで動かす（パン）の状態。中ボタンのドラッグ、または Space を押しながらの左ドラッグで始まる。
+    private bool _panning;
+    private Point _panStartMouse;      // パンを始めたときのマウス位置（キャンバス座標）
+    private int _panStartScrollX, _panStartScrollY; // パンを始めたときのスクロール量
+
+    // Space キーがいま押されているかを、OSに直接たずねる（フォーカスがどこにあっても正しく分かるように）。
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetKeyState(int nVirtKey);
+    private static bool SpaceHeld => (GetKeyState(0x20) & 0x8000) != 0;
+
+    // スクロール量の上限（マップの右端・下端が少し余白を残して見えるところまで）。Form1 のスクロールバーと同じ式。
+    public int MaxScrollX => Stage == null ? 0 : Math.Max(0, Stage.MapW * TileSize - Width + 50);
+    public int MaxScrollY => Stage == null ? 0 : Math.Max(0, Stage.MapH * TileSize - Height + 50);
+
+    // スクロール量を範囲内へ丸めて設定し、再描画と通知を行う。
+    private void ScrollTo(int x, int y)
+    {
+        ScrollX = Math.Clamp(x, 0, MaxScrollX);
+        ScrollY = Math.Clamp(y, 0, MaxScrollY);
+        Invalidate();
+        ViewChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    // 拡大率を変える。anchor（キャンバス座標）の下にあるマップ上の点が、変えたあとも同じ場所に来るようにスクロールを合わせる。
+    // step : +1 で1段拡大、-1 で1段縮小。
+    public void ZoomBy(int step, Point anchor)
+    {
+        int idx = Array.IndexOf(ZoomSteps, _tileSize);
+        if (idx < 0) idx = Array.IndexOf(ZoomSteps, BASE_TILE_SIZE);
+        int newIdx = Math.Clamp(idx + step, 0, ZoomSteps.Length - 1);
+        SetTileSize(ZoomSteps[newIdx], anchor);
+    }
+
+    // 拡大率を 100% に戻す（Ctrl+0）。キャンバスの中央を基準にする。
+    public void ResetZoom() => SetTileSize(BASE_TILE_SIZE, new Point(Width / 2, Height / 2));
+
+    private void SetTileSize(int newSize, Point anchor)
+    {
+        if (newSize == _tileSize) return;
+        // anchor の下にあるマップ上の位置を「タイル何枚ぶん」で覚えておき、新しいサイズで同じ位置へ戻す。
+        double tilesX = (anchor.X + ScrollX) / (double)_tileSize;
+        double tilesY = (anchor.Y + ScrollY) / (double)_tileSize;
+        _tileSize = newSize;
+        ScrollTo((int)Math.Round(tilesX * newSize) - anchor.X, (int)Math.Round(tilesY * newSize) - anchor.Y);
+    }
+
+    // マウスホイール：ふつうは縦スクロール、Shift で横スクロール、Ctrl で拡大・縮小（マウスの位置を中心に）。
+    // マップエディタ（Tiled など）や画像ソフトと同じ割り当て。
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (Stage == null) return;
+        int notches = e.Delta / 120;
+        if (notches == 0) notches = Math.Sign(e.Delta);
+        if ((ModifierKeys & Keys.Control) == Keys.Control)
+        {
+            ZoomBy(notches, e.Location);
+            return;
+        }
+        // 1目盛りで3タイルぶん動かす（Windows の標準の「3行」に合わせる）。
+        int amount = -notches * TileSize * 3;
+        if ((ModifierKeys & Keys.Shift) == Keys.Shift) ScrollTo(ScrollX + amount, ScrollY);
+        else ScrollTo(ScrollX, ScrollY + amount);
+    }
+
+    // マウスの位置を、ステータスバー用に知らせる。
+    private void ReportCursor(Point p)
+    {
+        if (Stage == null) return;
+        int col = (int)Math.Floor((p.X + ScrollX) / (double)TileSize);
+        int row = (int)Math.Floor((p.Y + ScrollY) / (double)TileSize);
+        bool inside = col >= 0 && row >= 0 && col < Stage.MapW && row < Stage.MapH;
+        float scale = (float)GAME_TILE / TileSize;
+        CursorMoved?.Invoke(this, (col, row, (p.X + ScrollX) * scale, (p.Y + ScrollY) * scale, inside));
+    }
+
+    // スポイト：いま編集している層（遠景・地形・近景）から、クリックした所のタイルIDを拾う。
+    private bool TryPickTile(int cx, int cy)
+    {
+        if (Stage == null) return false;
+        int col = (cx + ScrollX) / TileSize, row = (cy + ScrollY) / TileSize;
+        if (cx + ScrollX < 0 || cy + ScrollY < 0 || col >= Stage.MapW || row >= Stage.MapH) return false;
+        // 層は、遠景・近景のペンならその層、それ以外（地形のペン・フィル・消しゴムなど）はフィルの対象の層で決める。
+        var layer = CurrentMode == EditMode.DecoLayerBack ? Stage.DecoLayerBack
+                  : CurrentMode == EditMode.DecoLayerFront ? Stage.DecoLayerFront
+                  : FillLayer switch { TileLayer.Back => Stage.DecoLayerBack, TileLayer.Front => Stage.DecoLayerFront, _ => Stage.Map };
+        TilePickedFromMap?.Invoke(this, layer[row, col]);
+        return true;
+    }
+
+    // スポイトが使えるモードか（タイルを扱うモードだけ。敵などを置いているときは使わない）。
+    private bool IsTileishMode => CurrentMode is EditMode.Tile or EditMode.DecoLayerBack or EditMode.DecoLayerFront or EditMode.Fill or EditMode.Eraser;
+
+    // ===== ドラッグで動かす（開始位置・ゴール） =====
+    // 開始位置(P)とゴール(G)は「置いた物」の一覧（選択）には入らない特別な印なので、別にドラッグの状態を持つ。
+    private enum MarkerKind { None, Start, Goal }
+    private MarkerKind _markerDrag = MarkerKind.None;  // いまドラッグしている印
+    private PointF _markerOrig;                       // ドラッグを始めたときの印の位置（ゲーム内の座標）
+    // 敵などを置いているモードのまま、置いてある物をつかんで動かしている最中か
+    private bool _moveFromPlaceMode;
+
+    // つかんで動かせるモードか：選択ツールと、配置物（敵・ギミック・アイテム・開始位置・ゴール）を置いているとき。
+    // タイルを塗っているとき（地形・遠景・近景・塗りつぶし）は、物の下のタイルも塗れるよう、つかまない。
+    private bool IsGrabMode => CurrentMode is EditMode.Select or EditMode.Enemy or EditMode.Gimmick or EditMode.Item
+                                              or EditMode.PlayerStart or EditMode.Goal;
+
+    // マウスの下に開始位置・ゴールの印があるか。印は1マス（32px）の四角として描いているので、その範囲で調べる。
+    private MarkerKind MarkerAt(int cx, int cy)
+    {
+        if (Stage == null) return MarkerKind.None;
+        var (wx, wy) = ToWorld(cx, cy);
+        bool In(float x, float y) => wx >= x && wx <= x + GAME_TILE && wy >= y && wy <= y + GAME_TILE;
+        if (In(Stage.PlayerStartX, Stage.PlayerStartY)) return MarkerKind.Start;
+        if (Stage.GoalX >= 0 && In(Stage.GoalX, Stage.GoalY)) return MarkerKind.Goal;
+        return MarkerKind.None;
+    }
+
+    // 開始位置・ゴールのドラッグ中。敵などと同じく、動かした量を32pxの格子に丸めて足す。
+    private void MarkerMove(MouseEventArgs e)
+    {
+        if (Stage == null) return;
+        var (wx, wy) = ToWorld(e.X, e.Y);
+        float dx = (float)(Math.Round((wx - _dragStartWorld.X) / GAME_TILE) * GAME_TILE);
+        float dy = (float)(Math.Round((wy - _dragStartWorld.Y) / GAME_TILE) * GAME_TILE);
+        float maxX = Math.Max(0f, (Stage.MapW - 1) * (float)GAME_TILE), maxY = Math.Max(0f, (Stage.MapH - 1) * (float)GAME_TILE);
+        float nx = Math.Clamp(_markerOrig.X + dx, 0f, maxX), ny = Math.Clamp(_markerOrig.Y + dy, 0f, maxY);
+        if (_markerDrag == MarkerKind.Start) { Stage.PlayerStartX = nx; Stage.PlayerStartY = ny; }
+        else { Stage.GoalX = nx; Stage.GoalY = ny; }
+        if (dx != 0f || dy != 0f) { _dragMoved = true; Fire(); }
+        Invalidate();
+    }
+
+    // Alt+クリックのあと、Alt を離したときにメニューバーへフォーカスが移るのを1回だけ止めるための目印。
+    // （Windows は Alt を単独で離すとメニューを開く。スポイトのたびにメニューが開くと操作が止まるため）
+    public static bool SuppressNextAltMenu;
     // 実際のゲーム内で1タイルが何pxに相当するか。座標変換（ワールド座標⇔画面座標）の基準値として使う。
     public const int GAME_TILE = 32;
 
@@ -250,6 +410,23 @@ public class MapCanvas : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         // キャンバスの背景色（マップ外の余白部分に見える色）を空色に設定。
         BackColor = Color.FromArgb(180, 210, 240);
+        // クリックでフォーカスを受け取れるようにする（ホイール・Space のパンをキャンバスで受けるため）。
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
+    }
+
+    // マウスがキャンバスの外へ出たら、ステータスバーの座標表示を消してもらう（列・行を -1 で知らせる）。
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        CursorMoved?.Invoke(this, (-1, -1, 0f, 0f, false));
+    }
+
+    // 大きさが変わったら、スクロールが範囲の外に出ていないか確かめる（拡大中にウィンドウを縮めたときなど）。
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (Stage != null && (ScrollX > MaxScrollX || ScrollY > MaxScrollY)) ScrollTo(ScrollX, ScrollY);
     }
 
     // キャンバス全体の描画処理。WinFormsのPaintイベントに対応するオーバーライド。
@@ -267,10 +444,10 @@ public class MapCanvas : Panel
 
         // 現在のスクロール位置とキャンバスサイズから、実際に画面に映る範囲のタイル座標（開始/終了の行・列）を算出する。
         // +2 しているのは、キャンバス端で半端に見切れるタイルも確実に描画されるようにするための余裕分。
-        int startCol = ScrollX / TILE_SIZE;
-        int endCol = Math.Min(Stage.MapW, startCol + Width / TILE_SIZE + 2);
-        int startRow = ScrollY / TILE_SIZE;
-        int endRow = Math.Min(Stage.MapH, startRow + Height / TILE_SIZE + 2);
+        int startCol = ScrollX / TileSize;
+        int endCol = Math.Min(Stage.MapW, startCol + Width / TileSize + 2);
+        int startRow = ScrollY / TileSize;
+        int endRow = Math.Min(Stage.MapH, startRow + Height / TileSize + 2);
 
         // ==== レイヤー描画順: 装飾後景 → メイン → 装飾前景 ====
 
@@ -293,16 +470,16 @@ public class MapCanvas : Panel
         // 3. グリッド線を描画し、タイル境界を分かりやすくする。
         using var gridPen = new Pen(Color.FromArgb(40, 0, 0, 0), 1);
         for (int row = startRow; row <= endRow; row++)
-            g.DrawLine(gridPen, 0, row * TILE_SIZE - ScrollY, Width, row * TILE_SIZE - ScrollY);
+            g.DrawLine(gridPen, 0, row * TileSize - ScrollY, Width, row * TileSize - ScrollY);
         for (int col = startCol; col <= endCol; col++)
-            g.DrawLine(gridPen, col * TILE_SIZE - ScrollX, 0, col * TILE_SIZE - ScrollX, Height);
+            g.DrawLine(gridPen, col * TileSize - ScrollX, 0, col * TileSize - ScrollX, Height);
 
         // 4. 装飾レイヤー（前景）を描画する（プレイヤーより手前に見える装飾）。
         DrawLayer(g, Stage.DecoLayerFront, startRow, endRow, startCol, endCol, isDecoBefore: true, isActive: isL3 || isNeutral);
 
         // 5. マップ外境界線を描画し、マップの有効範囲を視覚的に示す。
-        int mapRight = Stage.MapW * TILE_SIZE - ScrollX;
-        int mapBottom = Stage.MapH * TILE_SIZE - ScrollY;
+        int mapRight = Stage.MapW * TileSize - ScrollX;
+        int mapBottom = Stage.MapH * TileSize - ScrollY;
         using var borderPen = new Pen(Color.FromArgb(200, 255, 100, 0), 2);
         g.DrawRectangle(borderPen, 0, 0, mapRight, mapBottom);
 
@@ -407,34 +584,34 @@ public class MapCanvas : Panel
                 int tileId = layer[row, col];
                 // タイルID 0 は「何も配置されていない」ことを意味するため描画をスキップする。
                 if (tileId == 0) continue;
-                int px = col * TILE_SIZE - ScrollX;
-                int py = row * TILE_SIZE - ScrollY;
+                int px = col * TileSize - ScrollX;
+                int py = row * TileSize - ScrollY;
 
                 if (_tileImages.TryGetValue(tileId, out var img))
                 {
                     // スプライト画像が用意されている場合はそれを描画する。
-                    g.DrawImage(img, px, py, TILE_SIZE, TILE_SIZE);
+                    g.DrawImage(img, px, py, TileSize, TileSize);
                 }
                 else
                 {
                     // 画像がない場合は従来の色塗りつぶしにフォールバックする。
                     var baseColor = _tileColors.TryGetValue(tileId, out var c) ? c : Color.Gray;
                     using var brush = new SolidBrush(baseColor);
-                    g.FillRectangle(brush, px, py, TILE_SIZE, TILE_SIZE);
+                    g.FillRectangle(brush, px, py, TileSize, TileSize);
                 }
 
                 // 非アクティブレイヤーは黒半透明を重ねて暗くする（MZ風の「今どのレイヤーを触っているか」を示す演出）。
                 if (!isActive)
                 {
                     using var shade = new SolidBrush(Color.FromArgb(120, 0, 0, 0));
-                    g.FillRectangle(shade, px, py, TILE_SIZE, TILE_SIZE);
+                    g.FillRectangle(shade, px, py, TileSize, TileSize);
                 }
 
                 // 装飾レイヤーには斜線ハッチングを重ね、メインレイヤーと視覚的に区別できるようにする。
                 if (isDecoBefore)
                 {
                     using var hatch = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(30, 255, 255, 255), Color.Transparent);
-                    g.FillRectangle(hatch, px, py, TILE_SIZE, TILE_SIZE);
+                    g.FillRectangle(hatch, px, py, TileSize, TileSize);
                 }
 
                 // メインレイヤーのみ：通行設定を可視化する（MZ風の当たり判定プレビュー）。
@@ -444,14 +621,14 @@ public class MapCanvas : Panel
                     {
                         // 即死タイルは赤い×印で警告表示する。
                         using var deadlyPen = new Pen(Color.FromArgb(220, 255, 0, 0), 2);
-                        g.DrawLine(deadlyPen, px + 2, py + 2, px + TILE_SIZE - 2, py + TILE_SIZE - 2);
-                        g.DrawLine(deadlyPen, px + TILE_SIZE - 2, py + 2, px + 2, py + TILE_SIZE - 2);
+                        g.DrawLine(deadlyPen, px + 2, py + 2, px + TileSize - 2, py + TileSize - 2);
+                        g.DrawLine(deadlyPen, px + TileSize - 2, py + 2, px + 2, py + TileSize - 2);
                     }
                     else if (!meta.collidable)
                     {
                         // すり抜け可能（当たり判定なし）タイルは水色の点線枠で示す。
                         using var passPen = new Pen(Color.FromArgb(200, 0, 220, 220), 1) { DashStyle = DashStyle.Dot };
-                        g.DrawRectangle(passPen, px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+                        g.DrawRectangle(passPen, px + 1, py + 1, TileSize - 2, TileSize - 2);
                     }
                 }
             }
@@ -459,10 +636,10 @@ public class MapCanvas : Panel
     }
 
     // 各敵の巡回範囲（PatrolLeft〜PatrolRight）を点線＋端の縦棒で描画するヘルパーメソッド。
-    // ワールド座標系の値を、表示スケール(TILE_SIZE / GAME_TILE)を使って画面座標に変換してから描画する。
+    // ワールド座標系の値を、表示スケール(TileSize / GAME_TILE)を使って画面座標に変換してから描画する。
     private void DrawPatrolRanges(Graphics g)
     {
-        float scale = (float)TILE_SIZE / GAME_TILE;
+        float scale = (float)TileSize / GAME_TILE;
         foreach (var en in Stage!.Enemies)
         {
             // 巡回範囲が未設定（左端が負）または範囲が無効（右端が左端以下）の敵は描画対象外。
@@ -488,7 +665,7 @@ public class MapCanvas : Panel
     // 半透明のオレンジ塗りつぶし＋枠線＋ID文字ラベルで表示する。
     private void DrawTriggers(Graphics g)
     {
-        float scale = (float)TILE_SIZE / GAME_TILE;
+        float scale = (float)TileSize / GAME_TILE;
         foreach (var t in Stage!.Triggers)
         {
             // ワールド座標（ゲーム内座標）を画面座標に変換する。
@@ -518,7 +695,7 @@ public class MapCanvas : Panel
         if (_tileSel.HasValue)
         {
             var r = _tileSel.Value;
-            var rect = new Rectangle(r.Col * TILE_SIZE - ScrollX, r.Row * TILE_SIZE - ScrollY, r.Cols * TILE_SIZE, r.Rows * TILE_SIZE);
+            var rect = new Rectangle(r.Col * TileSize - ScrollX, r.Row * TileSize - ScrollY, r.Cols * TileSize, r.Rows * TileSize);
             using var fill = new SolidBrush(Color.FromArgb(40, 0, 180, 255));
             using var pen = new Pen(Color.FromArgb(230, 0, 140, 220), 2) { DashStyle = DashStyle.Dash };
             g.FillRectangle(fill, rect);
@@ -685,7 +862,7 @@ public class MapCanvas : Panel
     private void DrawGoalSprite(Graphics g, Image img)
     {
         if (Stage == null) return;
-        float scale = (float)TILE_SIZE / GAME_TILE;
+        float scale = (float)TileSize / GAME_TILE;
         float k = Stage.GoalScale <= 0 ? 1.0f : Stage.GoalScale;
         float cxw = Stage.GoalX + GAME_TILE / 2f, cyw = Stage.GoalY + GAME_TILE / 2f;   // ゴールの中心（ワールド）
         float drawPx = GAME_TILE * 1.5f * k * scale;
@@ -698,10 +875,10 @@ public class MapCanvas : Panel
 
     private void DrawMarker(Graphics g, float worldX, float worldY, string label, Color color, float fontSize = 7f)
     {
-        float scale = (float)TILE_SIZE / GAME_TILE;
+        float scale = (float)TileSize / GAME_TILE;
         int px = (int)(worldX * scale) - ScrollX;
         int py = (int)(worldY * scale) - ScrollY;
-        int sz = TILE_SIZE;
+        int sz = TileSize;
         // キャンバス表示範囲外にあるマーカーは描画コストを省くためスキップする。
         if (px + sz < 0 || px > Width || py + sz < 0 || py > Height) return;
 
@@ -722,8 +899,8 @@ public class MapCanvas : Panel
     {
         // ステージ未読み込みの場合は原点を返しておく（呼び出し元でStage==nullチェックが行われている前提）。
         if (Stage == null) return (0, 0);
-        int col = Math.Clamp((cx + ScrollX) / TILE_SIZE, 0, Stage.MapW - 1);
-        int row = Math.Clamp((cy + ScrollY) / TILE_SIZE, 0, Stage.MapH - 1);
+        int col = Math.Clamp((cx + ScrollX) / TileSize, 0, Stage.MapW - 1);
+        int row = Math.Clamp((cy + ScrollY) / TileSize, 0, Stage.MapH - 1);
         return (col, row);
     }
 
@@ -731,7 +908,7 @@ public class MapCanvas : Panel
     // 敵/ギミック/アイテム/プレイヤー開始位置/ゴールなど、配置座標をタイル境界にきっちり合わせたい場合に使用する。
     private (float wx, float wy) ToWorldSnapped(int cx, int cy)
     {
-        float scale = (float)GAME_TILE / TILE_SIZE;
+        float scale = (float)GAME_TILE / TileSize;
         // 一度ゲーム座標に変換した上でGAME_TILE単位に切り捨て、グリッドに吸着（スナップ）させる。
         float wx = (float)(Math.Floor((cx + ScrollX) * scale / GAME_TILE) * GAME_TILE);
         float wy = (float)(Math.Floor((cy + ScrollY) * scale / GAME_TILE) * GAME_TILE);
@@ -744,7 +921,7 @@ public class MapCanvas : Panel
     private (float wx, float wy) ToWorld(int cx, int cy)
     {
         if (Stage == null) return (0, 0);
-        float scale = (float)GAME_TILE / TILE_SIZE;
+        float scale = (float)GAME_TILE / TileSize;
         float wx = (cx + ScrollX) * scale;
         float wy = (cy + ScrollY) * scale;
         // マップの外側を指した場合でも、結果がマップ範囲内に収まるようクランプする。
@@ -757,7 +934,7 @@ public class MapCanvas : Panel
     // 画面上のスクリーン矩形（Rectangle）へ変換する。
     private Rectangle ToScreenRect(float wx, float wy, float ww, float wh)
     {
-        float scale = (float)TILE_SIZE / GAME_TILE;
+        float scale = (float)TileSize / GAME_TILE;
         int px = (int)(wx * scale) - ScrollX;
         int py = (int)(wy * scale) - ScrollY;
         int pw = (int)(ww * scale);
@@ -770,6 +947,27 @@ public class MapCanvas : Panel
     {
         base.OnMouseDown(e);
         if (Stage == null) return;
+        // キャンバスを触ったらキー入力をキャンバスへ向ける（直前に押したボタンへ Space が行ってしまわないように）。
+        if (!Focused) Focus();
+
+        // つかんで動かす（パン）：中ボタンのドラッグ、または Space を押しながらの左ドラッグ。
+        // 編集の処理より先に見て、ここで始めたら編集はしない。
+        if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && SpaceHeld))
+        {
+            _panning = true;
+            _panStartMouse = e.Location;
+            _panStartScrollX = ScrollX; _panStartScrollY = ScrollY;
+            Cursor = Cursors.SizeAll;
+            return;
+        }
+
+        // スポイト：Alt+左クリックで、クリックした所のタイルを拾ってパレットで選ぶ（タイルを扱うモードのとき）。
+        if (e.Button == MouseButtons.Left && (ModifierKeys & Keys.Alt) == Keys.Alt && IsTileishMode)
+        {
+            SuppressNextAltMenu = true;
+            TryPickTile(e.X, e.Y);
+            return;
+        }
 
         // Feature 5: トリガーモードのドラッグ開始。左クリックでドラッグ矩形の起点を記録する。
         if (CurrentMode == EditMode.Trigger && e.Button == MouseButtons.Left)
@@ -778,6 +976,33 @@ public class MapCanvas : Panel
             _triggerDragRect = new Rectangle(e.X, e.Y, 0, 0);
             _isTriggerDragging = true;
             return;
+        }
+
+        // ドラッグで動かす（2026-11-29）。
+        // 開始位置(P)・ゴール(G)は、選択ツールでも、配置物を置いているときでも、つかんで動かせる。
+        // 敵・ギミック・アイテム・トリガーは、配置物を置いているとき（敵などを選んでいるとき）でも、
+        // 置いてある物の上で押せば「新しく置く」のではなく「その物をつかむ」。重ねて置きたいときは Shift+クリック。
+        // （以前は選択ツールに切り替えないと動かせず、置くモードで物の上をクリックすると同じ場所にもう1つ置かれていた）
+        if (e.Button == MouseButtons.Left && IsGrabMode && (ModifierKeys & Keys.Shift) != Keys.Shift)
+        {
+            var marker = MarkerAt(e.X, e.Y);
+            if (marker != MarkerKind.None)
+            {
+                _markerDrag = marker;
+                _markerOrig = marker == MarkerKind.Start ? new PointF(Stage.PlayerStartX, Stage.PlayerStartY) : new PointF(Stage.GoalX, Stage.GoalY);
+                _dragStartWorld = new PointF(ToWorld(e.X, e.Y).wx, ToWorld(e.X, e.Y).wy);
+                _dragMoved = false;
+                isDragging = true;
+                Cursor = Cursors.SizeAll;
+                return;
+            }
+            if (CurrentMode != EditMode.Select && FindObjectAt(e.X, e.Y) != null)
+            {
+                _moveFromPlaceMode = true;
+                isDragging = true;
+                SelectDown(e);
+                return;
+            }
         }
 
         // 選択ツール：クリックで1つ選ぶ／Ctrl+クリックで足す・外す／何も無い所からのドラッグで範囲選択／選択中の物のドラッグで移動。
@@ -813,6 +1038,14 @@ public class MapCanvas : Panel
     {
         base.OnMouseMove(e);
         if (Stage == null) return;
+        ReportCursor(e.Location);
+
+        // パン中：つかんだ点がマウスについてくるようにスクロールする。編集はしない。
+        if (_panning)
+        {
+            ScrollTo(_panStartScrollX - (e.X - _panStartMouse.X), _panStartScrollY - (e.Y - _panStartMouse.Y));
+            return;
+        }
 
         // 右ボタンのドラッグ：何も無い所から始めていれば、トリガーの矩形を伸ばす（プレビューはトリガーのドラッグと同じ描き方）
         if (_rightPressActive && e.Button == MouseButtons.Right)
@@ -842,7 +1075,15 @@ public class MapCanvas : Panel
         }
 
         // カーソル変更：現在のモードに応じて分かりやすいカーソル形状に切り替える。
-        if (CurrentMode == EditMode.TestPlay) Cursor = Cursors.Cross;
+        // 開始位置・ゴールのドラッグ中、または置くモードから物をつかんでいる最中は、その移動だけを行う（置いたり塗ったりはしない）。
+        if (isDragging && _markerDrag != MarkerKind.None) { MarkerMove(e); return; }
+        if (isDragging && _moveFromPlaceMode) { SelectMove(e); return; }
+
+        // Space を押している間は「つかめる」ことを手のカーソルで見せる。
+        if (SpaceHeld) Cursor = Cursors.Hand;
+        // つかんで動かせる物の上では、十字の矢印カーソルにする（ドラッグで動かせることが見て分かるように）。
+        else if (!isDragging && IsGrabMode && (MarkerAt(e.X, e.Y) != MarkerKind.None || FindObjectAt(e.X, e.Y) != null)) Cursor = Cursors.SizeAll;
+        else if (CurrentMode == EditMode.TestPlay) Cursor = Cursors.Cross;
         else if (CurrentMode == EditMode.Trigger) Cursor = Cursors.SizeNWSE;
         else if (CurrentMode == EditMode.Fill) Cursor = Cursors.Cross;
         else Cursor = Cursors.Default;
@@ -860,6 +1101,14 @@ public class MapCanvas : Panel
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+
+        // パンの終わり。編集はしていないので、保存や履歴の通知は出さない。
+        if (_panning)
+        {
+            _panning = false;
+            Cursor = Cursors.Default;
+            return;
+        }
 
         // 右ボタンを離した：何も無い所からのドラッグならトリガーを作る。それ以外（動かしていない／物の上から）は右クリックメニュー。
         // メニューの各操作は、それぞれ保存・履歴を知らせるので、ここでは EditCompleted を出さない。
@@ -910,6 +1159,25 @@ public class MapCanvas : Panel
             return;
         }
 
+        // 開始位置・ゴールのドラッグを終える。動かしたときだけ保存・履歴へ（クリックだけなら何も変えていない）。
+        if (_markerDrag != MarkerKind.None && e.Button == MouseButtons.Left)
+        {
+            _markerDrag = MarkerKind.None;
+            isDragging = false;
+            if (_dragMoved) EditCompleted?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            return;
+        }
+        // 置くモードからつかんだ物のドラッグを終える。同じく、動かしたときだけ保存・履歴へ。
+        if (_moveFromPlaceMode && e.Button == MouseButtons.Left)
+        {
+            SelectUp(e);
+            _moveFromPlaceMode = false;
+            isDragging = false;
+            if (_dragMoved) EditCompleted?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         // 選択ツールのドラッグの確定（範囲選択の結果・移動の確定）。保存と履歴は、すぐ下の EditCompleted で行う
         if (isDragging && CurrentMode == EditMode.Select && e.Button == MouseButtons.Left) SelectUp(e);
 
@@ -944,7 +1212,7 @@ public class MapCanvas : Panel
                 if (!_strokePlacedAsset)
                 {
                     _strokePlacedAsset = true;
-                    int fc = (cx + ScrollX) / TILE_SIZE, fr = (cy + ScrollY) / TILE_SIZE;
+                    int fc = (cx + ScrollX) / TileSize, fr = (cy + ScrollY) / TileSize;
                     if (cx + ScrollX >= 0 && cy + ScrollY >= 0 && fc < Stage.MapW && fr < Stage.MapH)
                     {
                         int n = TileFill.FloodFill(FillLayerArray(), fc, fr, SelectedTileId, _tileSel);
@@ -1039,8 +1307,8 @@ public class MapCanvas : Panel
 
             case EditMode.TestPlay: // Feature 4
                 // Feature: UI改善（友人フィードバック対応）— マップ範囲外をクリックした場合は何も起きないようにする
-                int tpCol = (cx + ScrollX) / TILE_SIZE;
-                int tpRow = (cy + ScrollY) / TILE_SIZE;
+                int tpCol = (cx + ScrollX) / TileSize;
+                int tpRow = (cy + ScrollY) / TileSize;
                 if (tpCol < 0 || tpCol >= Stage.MapW || tpRow < 0 || tpRow >= Stage.MapH) break;
                 // マップ範囲内であれば、テストプレイ開始座標として呼び出し元へ通知する。
                 var (tx, ty) = ToWorld(cx, cy);
@@ -1633,13 +1901,11 @@ public class MapCanvas : Panel
     {
         switch (obj)
         {
-            case PlacedEnemy pe:
-                // 敵はDrawMarkerと同じくGAME_TILE四方の固定サイズとして扱う。
-                return (pe.X, pe.Y, GAME_TILE, GAME_TILE);
-            case PlacedGimmick pg:
-                return (pg.X, pg.Y, GAME_TILE, GAME_TILE);
-            case PlacedItem pi:
-                return (pi.X, pi.Y, GAME_TILE, GAME_TILE);
+            case PlacedEnemy or PlacedGimmick or PlacedItem:
+                // 敵・ギミック・アイテムは、画面に描いている絵の大きさをそのまま「つかめる範囲」にする。
+                // 以前は大きさに関係なく左上の32px四方だけだったため、大きな敵は左上の角しか掴めず、
+                // クリック・ドラッグ・消しゴム・右クリックが「効かない」ように見えていた。
+                return GetDrawnRect(obj);
             case EventTrigger t:
                 // トリガーは実際に指定された矩形サイズをそのまま判定範囲として使う。
                 return (t.x, t.y, t.width, t.height);
@@ -1739,8 +2005,10 @@ public class MapCanvas : Panel
                 size = ObjectWorldSize(def?.hitboxWidth ?? 0, def?.hitboxHeight ?? 0, 1f, it.Scale);
                 x = it.X; y = it.Y; break;
             }
+            case EventTrigger t:
+                return (t.x, t.y, t.width, t.height);
             default:
-                return GetFootprint(obj);
+                return (0, 0, GAME_TILE, GAME_TILE);
         }
         return (x, y, Math.Max(size.Width, 16f), Math.Max(size.Height, 16f));
     }
@@ -1791,6 +2059,10 @@ public class MapCanvas : Panel
             _selection.Clear();
             _selection.Add(hit);
             ObjectSelected?.Invoke(this, EventArgs.Empty);
+            // 以前はトリガーは選ぶだけで動かせなかった。敵などと同じく、そのままドラッグで動かせるようにする。
+            _dragOrig = new List<(object obj, float x, float y)> { (hit, GetX(hit), GetY(hit)) };
+            _dragStartWorld = new PointF(ToWorld(e.X, e.Y).wx, ToWorld(e.X, e.Y).wy);
+            _dragMoved = false;
             Invalidate();
             return;
         }
@@ -1826,8 +2098,8 @@ public class MapCanvas : Panel
         Invalidate();
     }
 
-    private static float GetX(object o) => o switch { PlacedEnemy a => a.X, PlacedGimmick b => b.X, PlacedItem c => c.X, _ => 0f };
-    private static float GetY(object o) => o switch { PlacedEnemy a => a.Y, PlacedGimmick b => b.Y, PlacedItem c => c.Y, _ => 0f };
+    private static float GetX(object o) => o switch { PlacedEnemy a => a.X, PlacedGimmick b => b.X, PlacedItem c => c.X, EventTrigger t => t.x, _ => 0f };
+    private static float GetY(object o) => o switch { PlacedEnemy a => a.Y, PlacedGimmick b => b.Y, PlacedItem c => c.Y, EventTrigger t => t.y, _ => 0f };
     private static void SetXY(object o, float x, float y)
     {
         switch (o)
@@ -1835,6 +2107,7 @@ public class MapCanvas : Panel
             case PlacedEnemy a: a.X = x; a.Y = y; break;
             case PlacedGimmick b: b.X = x; b.Y = y; break;
             case PlacedItem c: c.X = x; c.Y = y; break;
+            case EventTrigger t: t.x = x; t.y = y; break;
         }
     }
 
@@ -1858,7 +2131,12 @@ public class MapCanvas : Panel
         float dy = (float)(Math.Round((wy - _dragStartWorld.Y) / GAME_TILE) * GAME_TILE);
         float maxX = Stage.MapW * (float)GAME_TILE, maxY = Stage.MapH * (float)GAME_TILE;
         foreach (var (obj, ox, oy) in _dragOrig)
-            SetXY(obj, Math.Clamp(ox + dx, 0f, maxX), Math.Clamp(oy + dy, 0f, maxY));
+        {
+            // トリガーは四角の大きさがあるので、右下の端は大きさぶん内側で止める（マップの外へはみ出さないように）。
+            float limX = obj is EventTrigger tr ? Math.Max(0f, maxX - tr.width) : maxX;
+            float limY = obj is EventTrigger tr2 ? Math.Max(0f, maxY - tr2.height) : maxY;
+            SetXY(obj, Math.Clamp(ox + dx, 0f, limX), Math.Clamp(oy + dy, 0f, limY));
+        }
         if (dx != 0f || dy != 0f) { _dragMoved = true; Fire(); }
         Invalidate();
     }

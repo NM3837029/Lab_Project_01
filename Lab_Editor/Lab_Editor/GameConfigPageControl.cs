@@ -111,20 +111,19 @@ public class GameConfigPageControl : UserControl
         tabs.TabPages.Add(BuildUiDesignTab());
         tabs.TabPages.Add(BuildMiscTab());
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 46, BackColor = UiTheme.PanelBackLight };
-        _btnSave = new Button { Text = "保存", Size = new Size(110, 30), Location = new Point(0, 8), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        _btnCancel = new Button { Text = "キャンセル", Size = new Size(110, 30), Location = new Point(0, 8), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        UiTheme.StylePrimaryButton(_btnSave);
-        UiTheme.StyleSecondaryButton(_btnCancel);
-        _btnSave.Click += (s, e) => DoSave();
-        _btnCancel.Click += (s, e) => Cancelled?.Invoke(this, EventArgs.Empty);
-        bottom.Controls.Add(_btnSave);
-        bottom.Controls.Add(_btnCancel);
-        bottom.Resize += (s, e) =>
-        {
-            _btnSave.Left = bottom.ClientSize.Width - 240;
-            _btnCancel.Left = bottom.ClientSize.Width - 120;
-        };
+        // 下のボタンは、ほかの編集画面（タイル・サウンドなど）と同じ見た目・並びにそろえる：
+        // 白い帯の右端に「キャンセル」「保存して閉じる（青）」。以前はこの画面だけ「緑の保存｜キャンセル」で、手が迷った。
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = UiTheme.CardBack };
+        _btnSave = Kit.Btn("保存して閉じる", DoSave, primary: true);
+        _btnCancel = Kit.Btn("キャンセル", () => Cancelled?.Invoke(this, EventArgs.Empty));
+        _btnSave.Padding = _btnCancel.Padding = new Padding(12, 6, 12, 6);
+        _btnSave.Margin = new Padding(0);
+        _btnCancel.Margin = new Padding(0, 0, 10, 0);
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 12, 14, 8), BackColor = UiTheme.CardBack };
+        right.Controls.Add(_btnCancel);
+        right.Controls.Add(_btnSave);
+        bottom.Controls.Add(right);
+        bottom.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = UiTheme.CardBorder });
 
         // 【重要】Dock=Fill の子を先に、Dock=Bottom を後から Add する。
         // 逆にすると Fill が Bottom の領域まで食ってボタンが隠れる（このコードベース共通の規約）。
@@ -156,7 +155,7 @@ public class GameConfigPageControl : UserControl
 
         right.Controls.Add(UiTheme.CreateLabel("編集する要素", new Point(8, y), true)); y += 22;
         _cboElement = new ComboBox { Location = new Point(8, y), Width = 240, DropDownStyle = ComboBoxStyle.DropDownList };
-        _cboElement.Items.AddRange(new object[] { "ロゴ画像 (logo)", "タイトル文字 (title)", "サブタイトル (subtitle)", "メニュー (menu)" });
+        _cboElement.Items.AddRange(new object[] { "ロゴ画像", "タイトル文字", "サブタイトル", "メニュー" });
         _cboElement.SelectedIndexChanged += (s, e) =>
         {
             string[] keys = { "logo", "title", "subtitle", "menu" };
@@ -179,7 +178,7 @@ public class GameConfigPageControl : UserControl
         btnImg.Click += (s, e) => PickImageInto(_txtImage, rel => ApplyFromPanel(el => el.image = rel));
         right.Controls.Add(_txtImage); right.Controls.Add(btnImg); y += 30;
 
-        right.Controls.Add(UiTheme.CreateLabel("位置・大きさ (画面は640x480)", new Point(8, y), true)); y += 20;
+        right.Controls.Add(UiTheme.CreateLabel("位置・大きさ（画面は 640×480）", new Point(8, y), true)); y += 20;
         right.Controls.Add(UiTheme.CreateLabel("X", new Point(8, y + 4)));
         _numX = MakeNum(new Point(28, y), 0, 640, v => ApplyFromPanel(el => el.x = v));
         right.Controls.Add(_numX);
@@ -200,7 +199,7 @@ public class GameConfigPageControl : UserControl
 
         right.Controls.Add(UiTheme.CreateLabel("文字色", new Point(8, y + 4)));
         _cboRole = new ComboBox { Location = new Point(88, y), Width = 120, DropDownStyle = ComboBoxStyle.DropDownList };
-        _cboRole.Items.AddRange(new object[] { "標準 (ink)", "うすい (sub)", "強調 (accent)" });
+        _cboRole.Items.AddRange(new object[] { "標準", "うすい", "強調" });
         _cboRole.SelectedIndexChanged += (s, e) =>
         {
             string[] roles = { "ink", "sub", "accent" };
@@ -208,7 +207,8 @@ public class GameConfigPageControl : UserControl
         };
         right.Controls.Add(_cboRole); y += 28;
 
-        _chkEdge = new CheckBox { Text = "縁取りを付ける（背景の上でも読める）", Location = new Point(8, y), Width = 250 };
+        _chkEdge = new CheckBox { Text = "縁取りを付ける", Location = new Point(8, y), AutoSize = true };
+        new ToolTip().SetToolTip(_chkEdge, "文字のまわりを縁取りして、背景の絵の上でも読めるようにする");
         _chkEdge.CheckedChanged += (s, e) => ApplyFromPanel(el => el.edge = _chkEdge.Checked);
         right.Controls.Add(_chkEdge); y += 30;
 
@@ -216,8 +216,9 @@ public class GameConfigPageControl : UserControl
         right.Controls.Add(UiTheme.CreateLabel("項目の高さ", new Point(8, y + 4)));
         _numItemH = MakeNum(new Point(88, y), 10, 200, v => ApplyFromPanel(el => el.item_h = v));
         right.Controls.Add(_numItemH);
-        right.Controls.Add(UiTheme.CreateLabel("すき間", new Point(168, y + 4)));
-        _numGap = MakeNum(new Point(218, y), 0, 100, v => ApplyFromPanel(el => el.gap = v));
+        y += 28; // 「すき間」を同じ行に置くと右端で切れていたので、次の行へ分けた
+        right.Controls.Add(UiTheme.CreateLabel("すき間", new Point(8, y + 4)));
+        _numGap = MakeNum(new Point(88, y), 0, 100, v => ApplyFromPanel(el => el.gap = v));
         right.Controls.Add(_numGap); y += 32;
 
         right.Controls.Add(UiTheme.CreateSeparator(new Point(8, y), 250)); y += 12;

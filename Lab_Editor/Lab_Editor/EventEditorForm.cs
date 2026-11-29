@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
@@ -172,7 +172,7 @@ public class EventEditorForm : Form
         // ── 下部ボタン ──────────────────────────
         AddSeparator(y); y += 10;
 
-        _btnOk     = MakeButton("💾 OK",    480, y, 100);
+        _btnOk     = MakeButton("決定",    480, y, 100);
         _btnCancel = MakeButton("キャンセル", 590, y, 100);
 
         UiTheme.StylePrimaryButton(_btnOk);     // OKボタンを目立つ配色にする（プライマリアクション）

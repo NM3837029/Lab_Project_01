@@ -1,4 +1,4 @@
-using System.Drawing;
+﻿using System.Drawing;
 using System.Windows.Forms;
 
 namespace Lab_Editor;
@@ -14,7 +14,9 @@ public static class UiTheme
 {
     // ── 色 ──────────────────────────────────────
     // 保存系ボタン（プライマリボタン）の背景色・文字色
-    public static readonly Color PrimaryButtonBack = Color.FromArgb(40, 167, 69);
+    // 2026-11-29：新しい画面の「決定」ボタン（Kit.Btn の primary）と同じ青にそろえた。
+    // 以前は古い画面だけ緑で、同じ「保存」なのに画面ごとに色が違っていた。
+    public static readonly Color PrimaryButtonBack = Color.FromArgb(0, 120, 212);
     public static readonly Color PrimaryButtonFore = Color.White;
 
     // 注意書き・警告表示に使う背景色・文字色
@@ -72,6 +74,8 @@ public static class UiTheme
         b.BackColor = PrimaryButtonBack;
         b.ForeColor = PrimaryButtonFore;
         b.FlatStyle = FlatStyle.Flat;
+        // 枠線も地の色と同じにする（平らなボタンの既定の黒枠が残ると、新しい画面のボタンと見た目がずれるため）。
+        b.FlatAppearance.BorderColor = PrimaryButtonBack;
     }
 
     // キャンセル等「副次的な操作」を表すボタンに、共通のフラットスタイルのみ適用する（色は変えない）。

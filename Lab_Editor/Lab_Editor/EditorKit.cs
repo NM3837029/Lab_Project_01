@@ -444,9 +444,11 @@ public abstract class EditorFormBase : Form
     private readonly Label _sub = new() { Font = UiTheme.Small, AutoSize = true, ForeColor = UiTheme.TextMuted };
     private Button? _btnUndo, _btnRedo;
     private Action? _undo, _redo;
-    private readonly Panel _head = new() { Dock = DockStyle.Top, Height = 58, BackColor = UiTheme.CardBack };
+    // 見出しの帯。以前は見出しの下に説明文の行があり高さ58pxだったが、説明文は見出しの吹き出しへ移したので低くした。
+    private readonly Panel _head = new() { Dock = DockStyle.Top, Height = 48, BackColor = UiTheme.CardBack };
+    private readonly ToolTip _headTip = new() { AutoPopDelay = 15000 };
     private readonly Panel _foot = new() { Dock = DockStyle.Bottom, Height = 56, BackColor = UiTheme.CardBack };
-    private readonly FlowLayoutPanel _headRight = new() { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 14, 14, 0), BackColor = UiTheme.CardBack };
+    private readonly FlowLayoutPanel _headRight = new() { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 9, 14, 0), BackColor = UiTheme.CardBack }; // 見出しの帯を低くしたので、上の余白も詰めた
     private bool _dirty;
 
     // 子クラスが「何か変えた」と知らせる（キャンセル確認に使う）。
@@ -462,19 +464,22 @@ public abstract class EditorFormBase : Form
         MinimumSize = minSize;
         BackColor = UiTheme.PanelBack;
 
+        // 画面の説明文（「〜を設定します。」）は、毎回読むものではないので常に出さず、見出しにマウスを乗せたときだけ出す。
+        // 縦の幅が空き、一覧や入力欄が1〜2行ぶん多く見えるようになる。
         _title.Text = title; _sub.Text = subtitle;
-        _title.Location = new Point(16, 8);
-        _sub.Location = new Point(18, 36);
+        _title.Location = new Point(16, 10);
         _head.Controls.Add(_title);
-        _head.Controls.Add(_sub);
+        if (!string.IsNullOrEmpty(subtitle)) _headTip.SetToolTip(_title, subtitle);
         _head.Controls.Add(_headRight);
         var headLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = UiTheme.CardBorder };
         _head.Controls.Add(headLine);
 
-        var btnSave = Kit.Btn("💾  保存して閉じる", () => OnSave(), primary: true);
+        var btnSave = Kit.Btn("保存して閉じる", () => OnSave(), primary: true);
+        _headTip.SetToolTip(btnSave, "保存して閉じる（Ctrl+S）");
         btnSave.Padding = new Padding(12, 6, 12, 6);
         btnSave.Margin = new Padding(0, 0, 0, 0);
         var btnCancel = Kit.Btn("キャンセル", Cancel);
+        _headTip.SetToolTip(btnCancel, "保存せずに閉じる（Esc）");
         btnCancel.Padding = new Padding(12, 6, 12, 6);
         btnCancel.Margin = new Padding(0, 0, 10, 0);
         var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 12, 14, 8), BackColor = UiTheme.CardBack };
@@ -495,8 +500,10 @@ public abstract class EditorFormBase : Form
     protected void InitUndo(Action undo, Action redo)
     {
         _undo = undo; _redo = redo;
-        _btnUndo = Kit.Btn("↩ 元に戻す", undo); _btnUndo.Enabled = false;
-        _btnRedo = Kit.Btn("↪ やり直す", redo); _btnRedo.Enabled = false;
+        _btnUndo = Kit.Btn("元に戻す", undo); _btnUndo.Enabled = false;
+        _btnRedo = Kit.Btn("やり直す", redo); _btnRedo.Enabled = false;
+        _headTip.SetToolTip(_btnUndo, "元に戻す（Ctrl+Z）");
+        _headTip.SetToolTip(_btnRedo, "やり直す（Ctrl+Y）");
         _headRight.Controls.Add(_btnUndo);
         _headRight.Controls.Add(_btnRedo);
     }
@@ -534,6 +541,10 @@ public abstract class EditorFormBase : Form
         bool typing = ActiveControl is TextBoxBase;
         if (!typing && _undo != null && keyData == (Keys.Control | Keys.Z)) { _undo(); return true; }
         if (!typing && _redo != null && keyData == (Keys.Control | Keys.Y)) { _redo(); return true; }
+        // Ctrl+S で保存して閉じる。メイン画面の Ctrl+S（保存）と同じ手の動きで済むように。
+        if (keyData == (Keys.Control | Keys.S)) { OnSave(); return true; }
+        // Esc でキャンセル（Windows のダイアログの標準）。ただし、開いている選択肢の一覧を閉じるための Esc は邪魔しない。
+        if (keyData == Keys.Escape && !(ActiveControl is ComboBox cb && cb.DroppedDown)) { Cancel(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 

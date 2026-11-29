@@ -30,7 +30,7 @@ public class WorkbenchShellForm : Form
     // パンくずリスト（現在位置までの経路）を横並びで表示する領域
     private readonly FlowLayoutPanel _breadcrumbRow = new() { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(12, 6, 0, 0), BackColor = UiTheme.CardBack };
     // 1つ前のページに戻るためのボタン（履歴が無いときは無効化する）
-    private readonly Button _btnBack = new() { Text = "← 戻る", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+    private readonly Button _btnBack = new() { Text = "← 戻る", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false, Visible = false, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
     // これまでに辿ってきたページの履歴（戻るボタンで1つずつ復帰する）
     private readonly Stack<NavEntry> _backStack = new();
     // 現在表示中のページの情報（まだどのページも開いていない場合はnull）
@@ -144,8 +144,29 @@ public class WorkbenchShellForm : Form
             });
         }
 
-        // 履歴が1件も無い（ルート画面にいる）場合は戻るボタンを無効化する
+        // 履歴が1件も無い（ルート画面にいる）場合は戻るボタンそのものを隠す。
+        // 以前は押せない「← 戻る」が常に左上に残り、タブのようにも見えて紛らわしかった。
         _btnBack.Enabled = _backStack.Count > 0;
+        _btnBack.Visible = _backStack.Count > 0;
+    }
+
+    // シェル全体のショートカット。
+    //   Alt+← … 1つ前のページへ戻る（ブラウザやエクスプローラーと同じ）
+    //   Ctrl+S … いまのページの「保存」ボタンを押す（メイン画面・ほかの編集画面と同じ手の動き）
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Alt | Keys.Left) && _backStack.Count > 0 && _current is NavEntry cur && cur.Cancel != null)
+        {
+            // 戻るときは、そのページの「キャンセル」と同じ道を通す（未保存の確認などをページ側に任せる）。
+            cur.Cancel.PerformClick();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.S) && _current is NavEntry cur2 && cur2.Accept is { Enabled: true } acc)
+        {
+            acc.PerformClick();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     // フォームが閉じられた後処理。表示中・履歴中を問わず、開いていた全ページを確実に破棄する。

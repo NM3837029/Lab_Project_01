@@ -64,6 +64,18 @@ public sealed class CardListView : Control
     private string? _lastTipKey;         // 直前に吹き出しを出した項目（同じ項目で出し直さないため）
     private string? _pendingEnsure;      // 表示される前に「見える所へ」と頼まれた項目（表示されたら動かす）
 
+    // 吹き出しを出すまでの待ち時間を数えるタイマー。
+    // 以前はマウスが乗った瞬間に Show していたため、一覧をなでるだけで吹き出しが次々に点滅した。
+    // ふつうの吹き出しと同じく、同じカードの上で少し止まったときだけ出す。
+    private readonly System.Windows.Forms.Timer _tipTimer = new() { Interval = 600 };
+    private Point _tipPos;               // 吹き出しを出す位置（この部品の座標）
+
+    // カードの大きさの倍率（Ctrl+ホイールで変える。エクスプローラーのアイコンの大きさと同じ操作）。
+    // すべての一覧で共通にする（画面ごとに合わせ直さなくて済むように）。
+    private static float s_cardScale = 1f;
+    private static readonly List<WeakReference<CardListView>> s_all = new();
+    private int Sc(int v) => UiTheme.S(this, (int)Math.Round(v * s_cardScale));
+
     private CardLayout _layout = CardLayout.Grid;
     public CardLayout LayoutMode
     {
@@ -95,11 +107,19 @@ public sealed class CardListView : Control
         Font = UiTheme.Base;
         _vs.Scroll += (s, e) => { _scroll = _vs.Value; Invalidate(); };
         Controls.Add(_vs);
+        _tipTimer.Tick += (s, e) =>
+        {
+            _tipTimer.Stop();
+            var it = _hover?.Item;
+            if (it != null && it.Tip.Length > 0 && it.Key == _lastTipKey)
+                _tip.Show(it.Tip, this, _tipPos.X + UiTheme.S(this, 14), _tipPos.Y + UiTheme.S(this, 18));
+        };
+        lock (s_all) s_all.Add(new WeakReference<CardListView>(this));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _tip.Dispose();
+        if (disposing) { _tip.Dispose(); _tipTimer.Dispose(); }
         base.Dispose(disposing);
     }
 
@@ -180,10 +200,11 @@ public sealed class CardListView : Control
         foreach (var it in _items) counts[it.Group] = counts.GetValueOrDefault(it.Group) + 1;
 
         int avail = Math.Max(UiTheme.S(this, 40), usableWidth - pad * 2);
-        int cellW = UiTheme.S(this, 86), cellH = UiTheme.S(this, 96);
+        int cellW = Sc(86), cellH = Sc(96);
         int cols = Math.Max(1, (avail + gap) / (cellW + gap));
         int gridW = (avail - gap * (cols - 1)) / cols;       // 余りを各カードへ配って、右端まで使う
-        int rowH = UiTheme.S(this, 48);
+        // 行の形は文字2行ぶんの高さが要るので、縮小はせず拡大だけ効かせる。
+        int rowH = UiTheme.S(this, (int)Math.Round(48 * Math.Max(1f, s_cardScale)));
 
         string? lastGroup = null;
         int col = 0;
@@ -321,7 +342,7 @@ public sealed class CardListView : Control
     private void PaintGridCard(Graphics g, Rectangle r, CardItem item, bool selected, bool marked, bool hover)
     {
         PaintCardFrame(g, r, selected, marked, hover);
-        int iconSize = UiTheme.S(this, 48);
+        int iconSize = Sc(48);
         var iconBox = new Rectangle(r.X + (r.Width - iconSize) / 2, r.Y + UiTheme.S(this, 8), iconSize, iconSize);
         if (item.Icon != null) DrawIcon(g, item.Icon, iconBox);
 
@@ -393,8 +414,8 @@ public sealed class CardListView : Control
         {
             _lastTipKey = key;
             _tip.Hide(this);
-            if (cell?.Item != null && cell.Item.Tip.Length > 0)
-                _tip.Show(cell.Item.Tip, this, e.X + UiTheme.S(this, 14), e.Y + UiTheme.S(this, 18));
+            _tipTimer.Stop();
+            if (cell?.Item != null && cell.Item.Tip.Length > 0) { _tipPos = e.Location; _tipTimer.Start(); }
         }
     }
 
@@ -403,6 +424,7 @@ public sealed class CardListView : Control
         base.OnMouseLeave(e);
         if (_hover != null) { _hover = null; Invalidate(); }
         _lastTipKey = null;
+        _tipTimer.Stop();
         _tip.Hide(this);
     }
 
@@ -438,6 +460,19 @@ public sealed class CardListView : Control
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        // Ctrl+ホイール：カードの大きさを変える（すべての一覧に効く）。
+        if ((ModifierKeys & Keys.Control) == Keys.Control)
+        {
+            float next = Math.Clamp(s_cardScale + Math.Sign(e.Delta) * 0.125f, 0.625f, 1.75f);
+            if (Math.Abs(next - s_cardScale) < 0.001f) return;
+            s_cardScale = next;
+            lock (s_all)
+            {
+                s_all.RemoveAll(w => !w.TryGetTarget(out var v) || v.IsDisposed);
+                foreach (var w in s_all) if (w.TryGetTarget(out var v)) v.Relayout();
+            }
+            return;
+        }
         // ホイール1ノッチで、カード約1段ぶん動かす。
         SetScroll(_scroll - e.Delta / 120 * UiTheme.S(this, 56));
     }

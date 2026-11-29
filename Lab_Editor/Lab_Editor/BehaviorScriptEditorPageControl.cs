@@ -1,4 +1,4 @@
-using Newtonsoft.Json.Linq;
+﻿using Newtonsoft.Json.Linq;
 
 namespace Lab_Editor;
 
@@ -106,7 +106,7 @@ public class BehaviorScriptEditorPageControl : UserControl
         // キャンセル時は保存処理を一切行わず、Cancelledイベントだけを外部へ通知する
         _btnCancel.Click += (s, e) => Cancelled?.Invoke(this, EventArgs.Empty);
         // Feature: UI改善（提案書 BS-4）— 保存前に「実行すると何もしない/意図しない既定動作になる」パターンを検知して警告する。
-        _btnOk = new Button { Text = "💾 OK", AutoSize = true, Padding = new Padding(10, 5, 10, 5), BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        _btnOk = new Button { Text = "決定", AutoSize = true, Padding = new Padding(14, 5, 14, 5), BackColor = UiTheme.PrimaryButtonBack, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         _btnOk.Click += (s, e) =>
         {
             // 保存前にキャンバス全体を検査し、実行しても意味を持たない設定（空のC字ブロック等）がないか確認する

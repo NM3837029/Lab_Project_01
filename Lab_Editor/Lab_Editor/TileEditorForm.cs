@@ -385,7 +385,7 @@ public class TileEditorForm : EditorFormBase
             rows.Add((g, slam, ram, bullet, player, tip, scale));
         }
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 54, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12, 10, 12, 8), BackColor = UiTheme.CardBack };
-        var ok = Kit.Btn("💾 保存", () => { dlg.DialogResult = DialogResult.OK; }, primary: true);
+        var ok = Kit.Btn("保存", () => { dlg.DialogResult = DialogResult.OK; }, primary: true);
         var cancel = Kit.Btn("キャンセル", () => { dlg.DialogResult = DialogResult.Cancel; });
         bar.Controls.Add(ok); bar.Controls.Add(cancel);
         dlg.Controls.Add(stack);

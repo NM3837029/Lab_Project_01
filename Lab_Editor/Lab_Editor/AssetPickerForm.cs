@@ -1,4 +1,4 @@
-namespace Lab_Editor;
+﻿namespace Lab_Editor;
 
 // ======================================================
 // AssetPickerForm - 敵・ギミック・アイテムを、絵つきのカードから1つ選ぶ小さな画面
@@ -26,6 +26,8 @@ public sealed class AssetPickerForm : Form
 
         _thumbs = new AssetThumbs(Path.Combine(AppPaths.ProjectRoot, "assets"));
         _panel.Bind(assets, _thumbs);
+        // 以前はマップに置くときの案内（「マップをクリックして置きます」）がそのまま出ていて、この画面の操作と合っていなかった。
+        _panel.SelectionHint = "一覧から1つ選んで、「選んで進む」を押してください";
 
         var head = new Label
         {
@@ -48,6 +50,7 @@ public sealed class AssetPickerForm : Form
         Controls.Add(foot);
         Controls.Add(head);
         AcceptButton = _ok;
+        CancelButton = cancel; // Esc で閉じる
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

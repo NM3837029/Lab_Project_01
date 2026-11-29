@@ -95,7 +95,7 @@ public class PresetPickerForm : Form
 
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
         var btnCancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(10, 5, 10, 5) };
-        _btnOk = new Button { Text = "これを追加する", DialogResult = DialogResult.OK, AutoSize = true, Padding = new Padding(10, 5, 10, 5), BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        _btnOk = new Button { Text = "これを追加する", DialogResult = DialogResult.OK, AutoSize = true, Padding = new Padding(10, 5, 10, 5), BackColor = UiTheme.PrimaryButtonBack, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         bottom.Controls.Add(btnCancel);
         bottom.Controls.Add(_btnOk);
         AcceptButton = _btnOk; CancelButton = btnCancel;

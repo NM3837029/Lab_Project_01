@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
@@ -82,7 +82,7 @@ public class CommonEventEditorPageControl : UserControl
         y += _actionEditor.Height + 14;
 
         // OK／キャンセルの各ボタンを配置し、共通テーマの装飾を適用する
-        _btnOk     = new Button { Text = "💾 OK", Location = new Point(480, y), Size = new Size(100, 30) };
+        _btnOk     = new Button { Text = "決定", Location = new Point(480, y), Size = new Size(100, 30) };
         _btnCancel = new Button { Text = "キャンセル", Location = new Point(590, y), Size = new Size(100, 30) };
         UiTheme.StylePrimaryButton(_btnOk);
         UiTheme.StyleSecondaryButton(_btnCancel);

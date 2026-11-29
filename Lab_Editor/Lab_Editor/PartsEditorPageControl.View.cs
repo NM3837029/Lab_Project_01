@@ -764,7 +764,7 @@ public partial class PartsEditorPageControl
         _btnCancel = new Button { Text = "キャンセル", AutoSize = true, Padding = new Padding(10, 5, 10, 5) };
         _btnCancel.Click += (s, e) => Cancelled?.Invoke(this, EventArgs.Empty);
         // Feature: UI改善（提案書 CUT-3）— パーツIDが重複していると一覧上で区別できなくなるため保存前に警告する。
-        _btnOk = new Button { Text = "💾 OK", AutoSize = true, Padding = new Padding(10, 5, 10, 5), BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        _btnOk = new Button { Text = "決定", AutoSize = true, Padding = new Padding(14, 5, 14, 5), BackColor = UiTheme.PrimaryButtonBack, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         _btnOk.Click += (s, e) =>
         {
             var dupIds = parts.GroupBy(p => p.id).Where(g => g.Count() > 1).Select(g => g.Key).ToList();

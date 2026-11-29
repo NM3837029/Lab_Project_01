@@ -1135,7 +1135,7 @@ Exception.StackTrace: {e.Exception.StackTrace}";
     }
 
     // ===== 保存 =====
-    // 「💾 保存して閉じる」ボタンのクリックハンドラ。グリッドの内容をEnemyDef/GimmickDef/ItemDefの
+    // 「保存して閉じる」ボタンのクリックハンドラ。グリッドの内容をEnemyDef/GimmickDef/ItemDefの
     // リストへ変換し、ValidateAssetsで軽く自己診断してから、実際にassets.SaveToFolderでJSONへ書き出す。
     private void BtnSave_Click(object? sender, EventArgs e)
     {
