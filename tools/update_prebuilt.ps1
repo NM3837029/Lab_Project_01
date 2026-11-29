@@ -55,7 +55,8 @@ Get-ChildItem $EdOut -Filter *.pdb | Remove-Item -Force
 # ---- 3. どのコミットから作ったかを書き残す ----
 Write-Host "[3/3] BUILD_INFO.txt を書いています..." -ForegroundColor Yellow
 $commit = (& git rev-parse --short HEAD) 2>$null
-$dirty = (& git status --porcelain --untracked-files=no) 2>$null
+# prebuilt\ 自身はこの直前に書き換えたばかりなので数えない（数えると、全部コミット済みでも毎回「変更あり」になっていた）
+$dirty = (& git status --porcelain --untracked-files=no -- . ":(exclude)prebuilt") 2>$null
 $info = @(
     "作成日時: " + (Get-Date -Format "yyyy-MM-dd HH:mm"),
     "元にしたコミット: " + $commit + $(if ($dirty) { "（＋まだコミットしていない変更あり）" } else { "" })
