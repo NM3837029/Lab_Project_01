@@ -19,7 +19,7 @@
     "fastForwardEnabled": true,
     "screenEffectEnabled": true,
     "objectEditEnabled": true,
-    "cutEnabled": true
+    "cutEnabled": false
   },
   "edit_cost_settings": {
     "maxCost": 200.0,
@@ -3750,13 +3750,7 @@
   ],
   "backgrounds": [],
   "triggers": [],
-  "enemies": [
-    {
-      "id": "enemy_hikou",
-      "x": 544.0,
-      "y": 288.0
-    }
-  ],
+  "enemies": [],
   "gimmicks": [
     {
       "id": "gim_manual_bridge",
