@@ -35,10 +35,12 @@ public class WorkbenchShellForm : Form
     private readonly Stack<NavEntry> _backStack = new();
     // 現在表示中のページの情報（まだどのページも開いていない場合はnull）
     private NavEntry? _current;
+    // いま何段奥のページを開いているか（0＝最初のページ）。アセット管理ウィンドウが、Esc や保存の扱いを決めるのに使う。
+    public int Depth => _backStack.Count;
 
     public WorkbenchShellForm()
     {
-        Text = "アセット・ワークベンチ";
+        Text = "アセット管理";
         BackColor = UiTheme.PanelBack;
         Size = new Size(1160, 760);
         MinimumSize = new Size(900, 600);

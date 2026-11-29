@@ -450,6 +450,65 @@ public abstract class EditorFormBase : Form
     private readonly Panel _foot = new() { Dock = DockStyle.Bottom, Height = 56, BackColor = UiTheme.CardBack };
     private readonly FlowLayoutPanel _headRight = new() { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 9, 14, 0), BackColor = UiTheme.CardBack }; // 見出しの帯を低くしたので、上の余白も詰めた
     private bool _dirty;
+    private Button _btnSave = null!, _btnCancel = null!;
+    private bool _savedFlag; // SaveFromHost の中で、実際に保存まで進んだか（入力エラーで止まったら false のまま）
+
+    // ===== アセット管理ウィンドウ（AssetHubForm）に組み込んで使うとき =====
+    // 以前は、タイル・サウンド・背景などの画面がそれぞれ別のダイアログで、
+    // 「保存して閉じる」しかなく、続けて別の画面を触るには毎回メニューから開き直す必要があった。
+    // 組み込みモードでは、ウィンドウの中の1ページとして表示し、「保存」しても閉じない。
+    public bool Hosted { get; private set; }
+    // 組み込みモードで保存したとき（呼び出し側が Result* を読み、ファイルへ書き出す）
+    public event EventHandler? HostSaved;
+    // 組み込みモードで「変更を捨てる」を選んだとき（呼び出し側が、最後に保存した状態から作り直す）
+    public event EventHandler? HostDiscarded;
+    // 保存していない変更があるか（ページを移る・ウィンドウを閉じるときの確認に使う）
+    public bool HasUnsavedChanges => _dirty;
+
+    // 組み込みモードへ切り替える。枠なしの子ウィンドウにして、下のボタンを「保存」「変更を捨てる」に変える。
+    public void EmbedForHost()
+    {
+        Hosted = true;
+        // 単独ウィンドウ用の「最小の大きさ」を外す。残っていると、入れ物より大きくはみ出して右端のボタンが隠れる。
+        MinimumSize = Size.Empty;
+        TopLevel = false;
+        FormBorderStyle = FormBorderStyle.None;
+        Dock = DockStyle.Fill;
+        _btnSave.Text = "保存";
+        _headTip.SetToolTip(_btnSave, "保存する（Ctrl+S）。このウィンドウは閉じません");
+        _btnCancel.Text = "変更を捨てる";
+        _headTip.SetToolTip(_btnCancel, "最後に保存した状態に戻す");
+    }
+
+    // 外（アセット管理ウィンドウ）から保存を頼む。入力エラーなどで保存しなかったら false。
+    public bool SaveFromHost()
+    {
+        _savedFlag = false;
+        OnSave();
+        return _savedFlag;
+    }
+
+    // 子クラスの OnSave の最後で呼ぶ。単独のダイアログなら閉じ、組み込みなら閉じずに「保存した」と知らせる。
+    protected void FinishSave()
+    {
+        if (Hosted)
+        {
+            _dirty = false;
+            _savedFlag = true;
+            HostSaved?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    // 見出しの文字を変える（アセット管理ウィンドウの中では「プレイヤー の動き」のように、何を編集しているかを出す）。
+    public void SetHeading(string text) => _title.Text = text;
+
+    // 下の帯の左側に、ほかのページへ移るボタンなどを足す（例：音の割り当て → 「音の登録へ」）。
+    public void AddFooterButton(string text, Action onClick) => LeftBar.Controls.Add(Kit.Btn(text, onClick));
 
     // 子クラスが「何か変えた」と知らせる（キャンセル確認に使う）。
     protected void MarkDirty() => _dirty = true;
@@ -474,11 +533,11 @@ public abstract class EditorFormBase : Form
         var headLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = UiTheme.CardBorder };
         _head.Controls.Add(headLine);
 
-        var btnSave = Kit.Btn("保存して閉じる", () => OnSave(), primary: true);
+        var btnSave = _btnSave = Kit.Btn("保存して閉じる", () => OnSave(), primary: true);
         _headTip.SetToolTip(btnSave, "保存して閉じる（Ctrl+S）");
         btnSave.Padding = new Padding(12, 6, 12, 6);
         btnSave.Margin = new Padding(0, 0, 0, 0);
-        var btnCancel = Kit.Btn("キャンセル", Cancel);
+        var btnCancel = _btnCancel = Kit.Btn("キャンセル", Cancel);
         _headTip.SetToolTip(btnCancel, "保存せずに閉じる（Esc）");
         btnCancel.Padding = new Padding(12, 6, 12, 6);
         btnCancel.Margin = new Padding(0, 0, 10, 0);
@@ -519,6 +578,16 @@ public abstract class EditorFormBase : Form
 
     private void Cancel()
     {
+        if (Hosted)
+        {
+            // 組み込みモード：閉じずに、最後に保存した状態へ戻す（呼び出し側がページを作り直す）。
+            if (!_dirty) return;
+            if (MessageBox.Show("保存していない変更を捨てて、最後に保存した状態に戻しますか？", "変更を捨てる",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            _dirty = false;
+            HostDiscarded?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (_dirty && MessageBox.Show("変更したところがあります。保存せずに閉じますか？", "確認",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         DialogResult = DialogResult.Cancel;
@@ -529,6 +598,7 @@ public abstract class EditorFormBase : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
+        if (Hosted) return; // 組み込みモードの確認は、アセット管理ウィンドウ側でまとめて行う
         if (e.Cancel || DialogResult == DialogResult.OK || DialogResult == DialogResult.Cancel || !_dirty) return;
         if (e.CloseReason != CloseReason.UserClosing) return;
         if (MessageBox.Show("変更したところがあります。保存せずに閉じますか？", "確認",
@@ -544,7 +614,8 @@ public abstract class EditorFormBase : Form
         // Ctrl+S で保存して閉じる。メイン画面の Ctrl+S（保存）と同じ手の動きで済むように。
         if (keyData == (Keys.Control | Keys.S)) { OnSave(); return true; }
         // Esc でキャンセル（Windows のダイアログの標準）。ただし、開いている選択肢の一覧を閉じるための Esc は邪魔しない。
-        if (keyData == Keys.Escape && !(ActiveControl is ComboBox cb && cb.DroppedDown)) { Cancel(); return true; }
+        // 組み込みモードでは Esc で変更を捨てない（うっかり押して作業が消えるのを防ぐ）。
+        if (!Hosted && keyData == Keys.Escape && !(ActiveControl is ComboBox cb && cb.DroppedDown)) { Cancel(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 

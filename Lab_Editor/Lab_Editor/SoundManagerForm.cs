@@ -73,7 +73,7 @@ public class SoundManagerForm : EditorFormBase
 
     public SoundManagerForm(string projectRoot, List<SoundDef> bgm, List<SoundDef> se, List<SoundDef> uiSe,
         List<EnemyDef> enemies, List<GimmickDef> gimmicks, List<ItemDef> items, List<CommonEventDef> commonEvents)
-        : base("サウンド管理", "BGM・効果音・UI音を登録します。ここで登録した音を、「サウンド割り当て」で敵やギミックに結びつけます。",
+        : base("音の登録", "BGM・効果音・UI音を登録します。ここで登録した音を、「音の割り当て」で敵やギミックに結びつけます。",
                new Size(1100, 700), new Size(900, 580))
     {
         _projectRoot = projectRoot;
@@ -114,6 +114,8 @@ public class SoundManagerForm : EditorFormBase
         left.Controls.Add(_chips);
         left.Controls.Add(searchHost);
         _list.ItemClicked += (s, item) => { if (_byKey.TryGetValue(item.Key, out var r)) { _cur = r; ShowDetail(r); } };
+        // 一覧でダブルクリック（または Enter）したら、その音を試聴する（以前は右の「試聴」ボタンまで行く必要があった）
+        _list.ItemActivated += (s, item) => { if (_byKey.TryGetValue(item.Key, out var r)) { _cur = r; Play(); } };
         _list.DeletePressed += (s, item) => DeleteCurrent();
 
         var right = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CardBack };
@@ -131,8 +133,8 @@ public class SoundManagerForm : EditorFormBase
         LeftBar.Controls.Add(Kit.Btn("＋ BGM", () => AddRow("BGM")));
         LeftBar.Controls.Add(Kit.Btn("＋ SE", () => AddRow("SE")));
         LeftBar.Controls.Add(Kit.Btn("＋ UI音", () => AddRow("UI")));
-        LeftBar.Controls.Add(Kit.Btn("⧉ 複製", Duplicate));
-        LeftBar.Controls.Add(Kit.Btn("🗑 削除", DeleteCurrent, danger: true));
+        LeftBar.Controls.Add(Kit.Btn("複製", Duplicate));
+        LeftBar.Controls.Add(Kit.Btn("削除", DeleteCurrent, danger: true));
     }
 
     private void BuildDetail()
@@ -147,9 +149,9 @@ public class SoundManagerForm : EditorFormBase
         _detail.AddItem(_lblFile);
         _detail.AddItem(_lblFileInfo);
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
-        row.Controls.Add(Kit.Btn("📁 ファイルを選ぶ", PickFile, primary: true));
-        row.Controls.Add(Kit.Btn("▶ 試聴", Play));
-        row.Controls.Add(Kit.Btn("■ 止める", () => { _player?.Stop(); }));
+        row.Controls.Add(Kit.Btn("ファイルを選ぶ", PickFile, primary: true));
+        row.Controls.Add(Kit.Btn("試聴", Play));
+        row.Controls.Add(Kit.Btn("止める", () => { _player?.Stop(); }));
         _detail.AddItem(row);
         _detail.AddItem(Kit.Hint("試聴できるのは WAV ファイルだけです。mp3 / ogg もゲームでは鳴りますが、ここでは聞けません。"));
 
@@ -276,7 +278,7 @@ public class SoundManagerForm : EditorFormBase
     {
         if (_cur == null || string.IsNullOrWhiteSpace(_cur.Id)) { _lblRefs.Text = "（IDを入れると、使われている場所が出ます）"; _lblRefs.ForeColor = UiTheme.TextMuted; return; }
         var refs = FindReferences(_cur.Id);
-        _lblRefs.Text = refs.Count == 0 ? "どこにも割り当てられていません。\r\n「サウンド割り当て」で敵やギミックに結びつけると、ゲームで鳴ります。"
+        _lblRefs.Text = refs.Count == 0 ? "どこにも割り当てられていません。\r\n「音の割り当て」で敵やギミックに結びつけると、ゲームで鳴ります。"
             : string.Join("\r\n", refs.Take(14).Select(x => "・" + x)) + (refs.Count > 14 ? $"\r\n…ほか {refs.Count - 14} 件" : "");
         _lblRefs.ForeColor = refs.Count == 0 ? UiTheme.TextMuted : UiTheme.TextMain;
     }
@@ -465,8 +467,7 @@ public class SoundManagerForm : EditorFormBase
         ResultBgm = bgm.Select(ToDef).ToList();
         ResultSe = se.Select(ToDef).ToList();
         ResultUiSe = ui.Select(ToDef).ToList();
-        DialogResult = DialogResult.OK;
-        Close();
+        FinishSave(); // 単独なら閉じる／アセット管理ウィンドウの中なら閉じずに保存を知らせる
     }
 
     private static string? Validate(string label, List<SoundRow> defs)

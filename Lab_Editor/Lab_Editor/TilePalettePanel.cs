@@ -1,4 +1,4 @@
-namespace Lab_Editor;
+﻿namespace Lab_Editor;
 
 // ======================================================
 // TilePalettePanel - 右パネルの「タイル」タブ
@@ -91,7 +91,7 @@ public sealed class TilePalettePanel : UserControl
                 Tag = t.id,
             });
         }
-        _list.EmptyText = q.Length > 0 ? $"「{q}」に合うタイルがありません" : "タイルが登録されていません。\r\nメニュー「アセット管理」→「タイルエディタ」で追加できます。";
+        _list.EmptyText = q.Length > 0 ? $"「{q}」に合うタイルがありません" : "タイルが登録されていません。\r\nメニュー「アセット管理」→「タイル」で追加できます。";
         _list.SetItems(items);
         _list.SetSelectedKey(KeyOf(_selectedId), scrollIntoView: false);
     }

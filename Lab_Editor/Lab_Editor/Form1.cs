@@ -1241,92 +1241,18 @@ public partial class Form1 : Form
     }
 
     // Feature 1: 背景設定。背景レイヤー（多重スクロール背景など）を設定する専用画面を開く。
-    private void btnBgSettings_Click(object? sender, EventArgs e)
-    {
-        if (currentStage == null) { MessageBox.Show("ステージを選択してください。"); return; }
-        var form = new BackgroundSettingsForm(projectRoot, currentStage.Backgrounds);
-        if (form.ShowDialog() == DialogResult.OK)
-        {
-            // OKで閉じられた場合のみ、編集結果をステージに反映して保存する。
-            currentStage.Backgrounds = form.ResultLayers;
-            SaveCurrentStage();
-        }
-    }
+    private void btnBgSettings_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Background);
 
     // Feature 3: サウンド管理。BGM/SE/UI効果音のカタログ（一覧）を編集する画面を開く。
-    private void btnSoundMgr_Click(object? sender, EventArgs e)
-    {
-        var form = new SoundManagerForm(projectRoot, assets.Bgm, assets.Se, assets.UiSe,
-            assets.Enemies, assets.Gimmicks, assets.Items, assets.CommonEvents);
-        if (form.ShowDialog() == DialogResult.OK)
-        {
-            // 編集後のBGM/SE/UI効果音一覧をアセット定義へ反映し、assetsフォルダに保存する。
-            assets.Bgm = form.ResultBgm;
-            assets.Se = form.ResultSe;
-            assets.UiSe = form.ResultUiSe;
-            assets.SaveToFolder(assetsPath);
-        }
-    }
+    private void btnSoundMgr_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Sounds);
 
     // Feature: サウンド・アセット管理の刷新 — カタログのBGM/SE IDを敵/ギミック/アイテム/現在のステージへ割り当てる。
     // 「サウンド管理」ではBGM/SEそのものを登録するだけだったが、こちらは「どの敵がどのSEを鳴らすか」
     // といった実際の割り当て作業を行うための専用画面を開く。
-    private void btnSoundAssign_Click(object? sender, EventArgs e)
-    {
-        // 現在ステージが開かれていればそのファイル名とBGM設定を渡し、画面側でステージへのBGM割り当ても行えるようにする。
-        string? stageName = currentStage != null && !string.IsNullOrEmpty(currentStageFile) ? currentStageFile : null;
-        string stageBgmId = currentStage?.BgmId ?? "";
-        // プレイヤー操作音・編集ツール音・UI音は game_config.json 側の設定なので、こちらも渡す
-        var gameCfg = GameConfig.Load(assetsPath);
-        var form = new SoundAssignmentForm(assets.Enemies, assets.Gimmicks, assets.Items,
-            assets.Se, assets.UiSe, assets.Bgm, stageName, stageBgmId, gameCfg);
-        if (form.ShowDialog() == DialogResult.OK)
-        {
-            form.ResultGameConfig.Save(assetsPath);
-            // 敵・ギミック・アイテムそれぞれに割り当てられたサウンドIDの変更をアセット定義に反映して保存する。
-            assets.Enemies = form.ResultEnemies;
-            assets.Gimmicks = form.ResultGimmicks;
-            assets.Items = form.ResultItems;
-            assets.SaveToFolder(assetsPath);
-
-            // ステージのBGM割り当てが変更されていれば、そちらも保存する。
-            if (form.ResultStageBgmId != null && currentStage != null)
-            {
-                currentStage.BgmId = form.ResultStageBgmId;
-                SaveCurrentStage();
-            }
-        }
-    }
+    private void btnSoundAssign_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.SoundAssign);
 
     // Feature 2: アニメーションエディタ。敵/ギミック/アイテムのアニメーション（コマ送り設定）を編集する。
-    private void btnAnimEditor_Click(object? sender, EventArgs e)
-    {
-        // 編集対象になるアセットが1つも登録されていなければ、その旨を伝えて終了する。
-        if (assets.Enemies.Count + assets.Gimmicks.Count + assets.Items.Count == 0)
-        { MessageBox.Show("アセットが登録されていません。先にアセット管理でアセットを追加してください。"); return; }
-
-        // アニメーションを付けるアセットを、絵つきのカードから選ばせる（以前はIDの文字だけのリストだった）。
-        string? selectedId = null;
-        using (var picker = new AssetPickerForm("アニメーションを編集するアセットを選ぶ", "アニメーションを付けたい敵・ギミック・アイテムを選んでください。", assets))
-        {
-            if (picker.ShowDialog(this) == DialogResult.OK) selectedId = picker.SelectedId;
-        }
-
-        // 何も選ばれずに閉じられた場合は処理を打ち切る。
-        if (string.IsNullOrEmpty(selectedId)) return;
-
-        // 選ばれたアセットに既存のアニメーション設定があればそれを、無ければ空の新規設定を編集対象とする。
-        var existing = assets.Animations.FirstOrDefault(a => a.assetId == selectedId) ?? new AnimationSet { assetId = selectedId };
-        var form = new AnimationEditorForm(projectRoot, existing);
-        if (form.ShowDialog() == DialogResult.OK)
-        {
-            // 既存のアニメーション設定があれば置き換え、無ければ新規追加する。
-            var idx = assets.Animations.FindIndex(a => a.assetId == selectedId);
-            if (idx >= 0) assets.Animations[idx] = form.ResultSet;
-            else assets.Animations.Add(form.ResultSet);
-            assets.SaveToFolder(assetsPath);
-        }
-    }
+    private void btnAnimEditor_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Animation);
 
     // ===== アセット管理 =====
     // UI改善（構造改修フェーズ5e）— 唯一の挙動変更コミット。以前はここから
@@ -1340,7 +1266,13 @@ public partial class Form1 : Form
     // AssetManagerForm/PartsEditorForm（薄いラッパー）は引き続きShowDialog()で
     // 応じているため、このメソッドが「shell.NavigateToで応じる」別の応じ方を
     // 提供するだけで済む（＝既存のイベント購読の仕組みはそのままに、応答の仕方だけをこの関数内で差し替えている）。
-    private void btnAssetManager_Click(object? sender, EventArgs e)
+    //
+    // 2026-11-29：アセット管理ウィンドウ（AssetHubForm）の1ページとして組み込むように変えた。
+    // 以前はここでシェルをモーダルで開き、保存したら閉じていた。いまは作って返すだけで、
+    // 保存しても閉じず（hub.NotifySaved）、「変更を捨てる」で作り直してもらう（hub.ReloadCurrent）。
+    private void btnAssetManager_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Assets);
+
+    private WorkbenchShellForm BuildWorkbench(AssetHubForm hub)
     {
         // すべてのページ遷移の入れ物となる、1つだけのシェル（外枠）ウィンドウ。
         var shell = new WorkbenchShellForm();
@@ -1412,8 +1344,11 @@ public partial class Form1 : Form
         var rootPage = new AssetManagerPageControl(assetsPath, assets);
         tuneRoot = rootPage;
         // ルートページで保存/キャンセルされたら、シェル全体をその結果でダイアログとして閉じる。
-        rootPage.Saved += (s, ev) => { shell.DialogResult = DialogResult.OK; shell.Close(); };
-        rootPage.Cancelled += (s, ev) => { shell.DialogResult = DialogResult.Cancel; shell.Close(); };
+        rootPage.EmbedForHost();
+        rootPage.Saved += (s, ev) => hub.NotifySaved("敵・ギミック・アイテム");
+        // 自分のイベントの中で自分を捨てないよう、少し後で作り直してもらう
+        rootPage.Cancelled += (s, ev) => hub.BeginInvoke(hub.ReloadCurrent);
+        _workbenchRoot = rootPage;
         // ルートページから発生しうる各種「編集を頼む」イベントに、上で定義したローカル関数をそれぞれ結び付ける。
         rootPage.HitboxEditRequested += HandleHitboxRequest;
         rootPage.SizeEditRequested += HandleSizeRequest;
@@ -1423,24 +1358,19 @@ public partial class Form1 : Form
         rootPage.CommonEventEditRequested += (ev, onSaved) => HandleCommonEventRequest(rootPage, ev, onSaved);
 
         // シェルの最初のページとしてルートページを表示する。
-        shell.NavigateTo(rootPage, "アセット管理", null, rootPage.SecondaryActionButton);   // Enterキーで保存されてしまわないよう、決定ボタンは割り当てない
+        shell.NavigateTo(rootPage, "敵・ギミック・アイテム", null, rootPage.SecondaryActionButton);   // Enterキーで保存されてしまわないよう、決定ボタンは割り当てない
 
-        // シェル全体をモーダル表示し、OKで閉じられた（＝どこかのページで保存された）場合のみ
-        // アセット定義を読み直してパレット・マップキャンバスの表示を最新化する。
-        if (shell.ShowDialog(this) == DialogResult.OK)
-        { assets = AssetDefinitions.LoadFromFolder(assetsPath); RefreshPalette(); if (currentStage != null) { mapCanvas.Assets = assets; mapCanvas.RefreshTileColors(); } }
+        // 枠なしの子ウィンドウにして返す（アセット管理ウィンドウの右側に入る）。
+        shell.MinimumSize = Size.Empty; // 単独ウィンドウ用の最小の大きさが残ると、入れ物からはみ出す
+        shell.TopLevel = false;
+        shell.FormBorderStyle = FormBorderStyle.None;
+        shell.Dock = DockStyle.Fill;
+        return shell;
     }
 
     // ===== タイルエディタ =====
     // タイル（地形パーツ）の定義を編集する専用画面を開く。保存されたらアセットとパレット・キャンバス表示を更新する。
-    private void btnTileEditor_Click(object? sender, EventArgs e)
-    {
-        // アセット定義も渡す。タイル定義エディタから「壊せるブロック（ギミック）」の
-        // 破壊条件へ辿り着けるようにするため（ユーザーはまずタイルとして探しに来るため）。
-        var form = new TileEditorForm(assetsPath, assets.Tiles, assets);
-        if (form.ShowDialog() == DialogResult.OK)
-        { assets = AssetDefinitions.LoadFromFolder(assetsPath); RefreshPalette(); if (currentStage != null) { mapCanvas.Assets = assets; mapCanvas.RefreshTileColors(); } }
-    }
+    private void btnTileEditor_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Tiles);
 
     // ===== CSV インポート =====
     // CSVファイルを選ばせて読み込み、その内容から新しいステージ(JSON)を生成する処理。

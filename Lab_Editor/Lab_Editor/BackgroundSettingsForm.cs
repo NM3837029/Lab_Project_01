@@ -114,10 +114,10 @@ public class BackgroundSettingsForm : EditorFormBase
 
         // 下の操作ボタン
         LeftBar.Controls.Add(Kit.Btn("＋ 背景を追加", AddLayer));
-        LeftBar.Controls.Add(Kit.Btn("⧉ 複製", Duplicate));
-        LeftBar.Controls.Add(Kit.Btn("▲ 手前へ", () => MoveLayer(+1)));
-        LeftBar.Controls.Add(Kit.Btn("▼ 奥へ", () => MoveLayer(-1)));
-        LeftBar.Controls.Add(Kit.Btn("🗑 削除", Delete, danger: true));
+        LeftBar.Controls.Add(Kit.Btn("複製", Duplicate));
+        LeftBar.Controls.Add(Kit.Btn("手前へ", () => MoveLayer(+1)));
+        LeftBar.Controls.Add(Kit.Btn("奥へ", () => MoveLayer(-1)));
+        LeftBar.Controls.Add(Kit.Btn("削除", Delete, danger: true));
     }
 
     private void BuildDetailForm()
@@ -125,8 +125,8 @@ public class BackgroundSettingsForm : EditorFormBase
         _detail.AddItem(Kit.Heading("🖼 画像"));
         _detail.AddItem(_imgView);
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
-        row.Controls.Add(Kit.Btn("📁 画像を選ぶ", PickImage, primary: true));
-        row.Controls.Add(Kit.Btn("✕ 画像を外す", () => { if (_cur == null) return; _cur.sprite = ""; Changed(); LoadImage(); }));
+        row.Controls.Add(Kit.Btn("画像を選ぶ", PickImage, primary: true));
+        row.Controls.Add(Kit.Btn("画像を外す", () => { if (_cur == null) return; _cur.sprite = ""; Changed(); LoadImage(); }));
         _detail.AddItem(row);
         _detail.AddItem(_lblFile);
 
@@ -358,8 +358,7 @@ public class BackgroundSettingsForm : EditorFormBase
             drawOrder = l.drawOrder, sprite = l.sprite ?? "", color = l.color ?? "", scrollRate = l.scrollRate,
             loop = l.loop, offsetX = l.offsetX, offsetY = l.offsetY,
         }).ToList();
-        DialogResult = DialogResult.OK;
-        Close();
+        FinishSave(); // 単独なら閉じる／アセット管理ウィンドウの中なら閉じずに保存を知らせる
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

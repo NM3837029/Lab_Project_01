@@ -103,7 +103,7 @@ public class SoundAssignmentForm : EditorFormBase
     public SoundAssignmentForm(List<EnemyDef> enemies, List<GimmickDef> gimmicks, List<ItemDef> items,
         List<SoundDef> se, List<SoundDef> uiSe, List<SoundDef> bgm,
         string? currentStageName, string currentStageBgmId, GameConfig config)
-        : base("サウンド割り当て", "登録した音を、鳴らしたい場面に結びつけます。空欄は「鳴らさない」です。",
+        : base("音の割り当て", "登録した音を、鳴らしたい場面に結びつけます。空欄は「鳴らさない」です。",
                new Size(1180, 740), new Size(940, 600))
     {
         _enemies = CloneList(enemies);
@@ -155,7 +155,7 @@ public class SoundAssignmentForm : EditorFormBase
 
         LeftBar.Controls.Add(new Label
         {
-            Text = "💡 音は「サウンド管理」で登録します。選ぶとすぐ試聴できます（WAVのみ）。",
+            Text = "選ぶとすぐ試聴できます（WAVのみ）。",
             AutoSize = true, ForeColor = UiTheme.TextMuted, Font = UiTheme.Small, Margin = new Padding(0, 8, 0, 0),
         });
     }
@@ -331,9 +331,9 @@ public class SoundAssignmentForm : EditorFormBase
         }
         combo.SelectedIndex = Math.Max(0, idx);
 
-        var btnPlay = Kit.Btn("▶", () => Play(slot.Get()));
+        var btnPlay = Kit.Btn("▶", () => Play(slot.Get())); // 記号だけのボタン（試聴）
         btnPlay.AutoSize = false; btnPlay.Size = new Size(36, 28); btnPlay.Padding = new Padding(0);
-        var btnClear = Kit.Btn("✕", () => { combo.SelectedIndex = 0; });
+        var btnClear = Kit.Btn("✕", () => { combo.SelectedIndex = 0; }); // 記号だけのボタン（鳴らさないに戻す）
         btnClear.AutoSize = false; btnClear.Size = new Size(36, 28); btnClear.Padding = new Padding(0);
 
         combo.SelectedIndexChanged += (s, e) =>
@@ -400,8 +400,7 @@ public class SoundAssignmentForm : EditorFormBase
         ResultItems = CloneList(_items);
         ResultStageBgmId = _currentStageName != null ? _stageBgmId : null;
         ResultGameConfig = _config;
-        DialogResult = DialogResult.OK;
-        Close();
+        FinishSave(); // 単独なら閉じる／アセット管理ウィンドウの中なら閉じずに保存を知らせる
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

@@ -53,7 +53,7 @@ public class TileEditorForm : EditorFormBase
     private readonly Label _warn = new() { AutoSize = false, Height = 0, ForeColor = Color.Firebrick, Font = UiTheme.Small, Tag = "hint" };
 
     public TileEditorForm(string assetsPath, List<TileDef> currentTiles, AssetDefinitions? assets = null)
-        : base("タイルエディタ", "マップに敷き詰める地形タイルの、見た目・性質・壊し方を設定します。", new Size(1160, 740), new Size(940, 600))
+        : base("タイル", "マップに敷き詰める地形タイルの、見た目・性質・壊し方を設定します。", new Size(1160, 740), new Size(940, 600))
     {
         this.assetsPath = assetsPath;
         this.assets = assets;
@@ -102,9 +102,9 @@ public class TileEditorForm : EditorFormBase
         BuildForm();
 
         LeftBar.Controls.Add(Kit.Btn("＋ タイルを追加", Add));
-        LeftBar.Controls.Add(Kit.Btn("⧉ 複製", Duplicate));
-        LeftBar.Controls.Add(Kit.Btn("🗑 削除", Delete, danger: true));
-        LeftBar.Controls.Add(Kit.Btn("🧱 壊せるブロック（ギミック）の設定…", EditBreakableGimmicks));
+        LeftBar.Controls.Add(Kit.Btn("複製", Duplicate));
+        LeftBar.Controls.Add(Kit.Btn("削除", Delete, danger: true));
+        LeftBar.Controls.Add(Kit.Btn("壊せるブロック（ギミック）の設定…", EditBreakableGimmicks));
     }
 
     private void BuildForm()
@@ -116,9 +116,9 @@ public class TileEditorForm : EditorFormBase
         _form.AddItem(_warn);
         _form.AddItem(_preview);
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 6, 0, 0) };
-        row.Controls.Add(Kit.Btn("📁 画像を選ぶ", PickSprite, primary: true));
-        row.Controls.Add(Kit.Btn("🖼 表示範囲を選ぶ", PickRegion));
-        row.Controls.Add(Kit.Btn("✕ 画像を外す", () => { if (_cur == null) return; _cur.sprite = ""; _cur.srcX = _cur.srcY = _cur.srcW = _cur.srcH = 0; Changed(immediate: true); ShowForm(_cur); }));
+        row.Controls.Add(Kit.Btn("画像を選ぶ", PickSprite, primary: true));
+        row.Controls.Add(Kit.Btn("表示範囲を選ぶ", PickRegion));
+        row.Controls.Add(Kit.Btn("画像を外す", () => { if (_cur == null) return; _cur.sprite = ""; _cur.srcX = _cur.srcY = _cur.srcW = _cur.srcH = 0; Changed(immediate: true); ShowForm(_cur); }));
         _form.AddItem(row);
         _form.AddItem(_lblSprite);
         _form.AddItem(_lblRange);
@@ -140,7 +140,7 @@ public class TileEditorForm : EditorFormBase
         _form.AddItem(_chkBullet);
         _form.AddItem(_chkPlayer);
         _form.AddItem(Kit.Field("壊すのに必要な相手の大きさ", _minScale, "0 なら大きさを問いません。2 なら、2倍以上に大きくした相手でないと壊せません。"));
-        _form.AddItem(Kit.Field("壊れたときに鳴らす音（ID）", _cmbBreakSe, "空欄なら無音です。音は「サウンド管理」で登録します。"));
+        _form.AddItem(Kit.Field("壊れたときに鳴らす音（ID）", _cmbBreakSe, "空欄なら無音です。音は「アセット管理」の「音の登録」で登録します。"));
 
         _txtName.TextChanged += (s, e) => Edit(t => t.name = _txtName.Text);
         _color.ValueChanged += (s, e) => Edit(t => t.color = _color.Value.Length == 7 ? _color.Value : "#CCCCCC");
@@ -450,8 +450,7 @@ public class TileEditorForm : EditorFormBase
             MessageBox.Show("保存前に確認してください:\n\n" + string.Join("\n", warnings) + "\n\nこのまま保存しますか？", "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             return;
         File.WriteAllText(Path.Combine(assetsPath, "tiles.json"), JsonConvert.SerializeObject(tiles, Formatting.Indented));
-        DialogResult = DialogResult.OK;
-        Close();
+        FinishSave(); // 単独なら閉じる／アセット管理ウィンドウの中なら閉じずに保存を知らせる
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

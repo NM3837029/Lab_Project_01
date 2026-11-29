@@ -120,17 +120,17 @@ partial class Form1
         var miRedo = new System.Windows.Forms.ToolStripMenuItem("やり直し(&R)", null, (_,_) => Redo()) { ShortcutKeys = System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Y };
         menuEdit.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { miUndo, miRedo });
 
-        // 「アセット管理」メニュー：各種エディタ（アセット/タイル/アニメーション/サウンド/背景）を開く入り口
+        // 「アセット管理」メニュー：どの項目も、同じ「アセット管理」ウィンドウの該当ページを開く（Form1.AssetHub.cs）。
+        // 以前は6つの別々のダイアログ（ワークベンチ／タイルエディタ／アニメーションエディタ／サウンド管理／
+        // サウンド割り当て／背景設定）で、名前の付け方もばらばらだったので、ウィンドウの左の一覧と同じ名前にそろえた。
         var menuData = new System.Windows.Forms.ToolStripMenuItem("アセット管理(&D)");
-        var miAsset = new System.Windows.Forms.ToolStripMenuItem("アセット管理", null, btnAssetManager_Click);
-        var miTile = new System.Windows.Forms.ToolStripMenuItem("タイルエディタ", null, btnTileEditor_Click);
-        var miAnim = new System.Windows.Forms.ToolStripMenuItem("アニメーションエディタ", null, btnAnimEditor_Click);
-        var miSound = new System.Windows.Forms.ToolStripMenuItem("サウンド管理", null, btnSoundMgr_Click);
-        // Feature: サウンド・アセット管理の刷新 — カタログ登録済みのBGM/SEを敵/ギミック/アイテム/ステージへ
-        // 割り当てる専用画面。「サウンド管理」のすぐ下に配置する。
-        var miSoundAssign = new System.Windows.Forms.ToolStripMenuItem("サウンド割り当て", null, btnSoundAssign_Click);
-        var miBg = new System.Windows.Forms.ToolStripMenuItem("背景設定", null, btnBgSettings_Click);
-        menuData.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { miAsset, miTile, miAnim, miSound, miSoundAssign, miBg });
+        var miAsset = new System.Windows.Forms.ToolStripMenuItem("敵・ギミック・アイテム(&A)", null, btnAssetManager_Click) { ShortcutKeys = System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.D };
+        var miTile = new System.Windows.Forms.ToolStripMenuItem("タイル(&T)", null, btnTileEditor_Click);
+        var miAnim = new System.Windows.Forms.ToolStripMenuItem("アニメーション(&N)", null, btnAnimEditor_Click);
+        var miSound = new System.Windows.Forms.ToolStripMenuItem("音の登録(&S)", null, btnSoundMgr_Click);
+        var miSoundAssign = new System.Windows.Forms.ToolStripMenuItem("音の割り当て(&W)", null, btnSoundAssign_Click);
+        var miBg = new System.Windows.Forms.ToolStripMenuItem("背景（このステージ）(&B)", null, btnBgSettings_Click);
+        menuData.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { miAsset, miTile, miAnim, miSound, miSoundAssign, new System.Windows.Forms.ToolStripSeparator(), miBg });
 
         // 「プレイ」メニュー：テストプレイ開始（F5ショートカット付き）
         var menuPlay = new System.Windows.Forms.ToolStripMenuItem("プレイ(&P)");
@@ -202,7 +202,10 @@ partial class Form1
             toolStripSeparator1,
             tsbPen, tsbEraser, tsbSelect, tsbFill, tsbFillSel,
             toolStripSeparator2,
-            tsbPlay, tsbTestPlayHere
+            tsbPlay, tsbTestPlayHere,
+            new System.Windows.Forms.ToolStripSeparator(),
+            // アセット管理ウィンドウへの入口（以前はメニューの奥にしか無かった）
+            new System.Windows.Forms.ToolStripButton("アセット管理", null, OpenAssetHubLast) { DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text, ToolTipText = "敵・ギミック・アイテム・タイル・アニメーション・音・背景を編集する\n最後に使っていたページから開きます" }
         });
 
         // ===== 左パネル (TabControl) =====

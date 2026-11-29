@@ -101,8 +101,8 @@ public partial class AssetManagerPageControl
 
         var btnNew = Kit.Btn("＋ 新しく作る ▾", () => { });
         btnNew.Click += (s, e) => ShowNewMenu(btnNew);
-        var btnTemplate = Kit.Btn("✨ 敵をテンプレートから作る", () => { BtnNewEnemyFromTemplate_Click(); });
-        var btnPreset = Kit.Btn("🎨 色・明るさのプリセット ▾", () => { });
+        var btnTemplate = Kit.Btn("敵をテンプレートから作る", () => { BtnNewEnemyFromTemplate_Click(); });
+        var btnPreset = Kit.Btn("色・明るさのプリセット ▾", () => { });
         btnPreset.Click += (s, e) => ShowPresetMenu(btnPreset);
         leftBar.Controls.Add(btnNew);
         leftBar.Controls.Add(btnTemplate);
@@ -117,6 +117,16 @@ public partial class AssetManagerPageControl
         btnClose.Margin = new Padding(0, 0, 10, 0);
         btnClose.Click += (s, e) =>
         {
+            if (Hosted)
+            {
+                // 組み込みモード：変更が無ければ何もしない。あれば確かめてから、最後に保存した状態へ戻してもらう。
+                if (!_dirty) return;
+                if (MessageBox.Show("保存していない変更を捨てて、最後に保存した状態に戻しますか？", "変更を捨てる",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                _dirty = false;
+                Cancelled?.Invoke(this, EventArgs.Empty);
+                return;
+            }
             if (_dirty && MessageBox.Show("変更したところがあります。保存せずに閉じますか？", "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Cancelled?.Invoke(this, EventArgs.Empty);
         };
@@ -336,23 +346,24 @@ public partial class AssetManagerPageControl
 
         int typeEnum = GetSelectedTypeEnum(row);
         var types = TypesOf(kind);
-        string emoji = kind == AssetKind.Enemy ? "👾" : kind == AssetKind.Gimmick ? "🔧" : "💎";
+        // 見出しの頭の絵文字（👾🔧💎）はやめ、種類は小さな文字で添える（ボタン・見出しの絵文字をやめたメイン画面と合わせる）。
+        string emoji = "";
 
         // ── 見出し行（名前＋複製・削除）──
         var head = new Panel { Height = 40, Margin = new Padding(0, 0, 0, 4) };
         var title = new Label { Dock = DockStyle.Fill, Font = new Font("Meiryo UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
         string nm = RowText(row, "name");
-        title.Text = $"{emoji} {(nm.Length > 0 ? nm : RowText(row, "id"))}";
+        title.Text = $"{(nm.Length > 0 ? nm : RowText(row, "id"))}";
         var acts = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
-        acts.Controls.Add(Kit.Btn("⧉ 複製", () => BtnDuplicate_Click(null, EventArgs.Empty)));
-        acts.Controls.Add(Kit.Btn("🗑 削除", DeleteCurrent, danger: true));
+        acts.Controls.Add(Kit.Btn("複製", () => BtnDuplicate_Click(null, EventArgs.Empty)));
+        acts.Controls.Add(Kit.Btn("削除", DeleteCurrent, danger: true));
         head.Controls.Add(title);
         head.Controls.Add(acts);
         _detail.AddItem(head);
 
         // ── 画像のプレビュー（赤い枠＝当たり判定）──
         var oldImg = _preview?.Image;
-        _preview = new ImageViewport { Height = 190, Placeholder = "画像が未設定です。「📁 画像を選ぶ」で選んでください" };
+        _preview = new ImageViewport { Height = 190, Placeholder = "画像が未設定です。「画像を選ぶ」で選んでください" };
         _preview.Overlay = (g, r, k) => DrawHitboxOverlay(g, r, kind, row);
         _detail.AddItem(_preview);
         _detail.AddItem(Kit.Hint("赤い点線の枠が当たり判定です。"));
@@ -361,13 +372,13 @@ public partial class AssetManagerPageControl
 
         // ── 画像・形に関する操作 ──
         var ops = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 2, 0, 0) };
-        ops.Controls.Add(Kit.Btn("📁 画像を選ぶ", () => RowButton(dgv, row, "btnSprite"), primary: true));
-        ops.Controls.Add(Kit.Btn("🎯 当たり判定", () => RowButton(dgv, row, "btnHitbox")));
-        ops.Controls.Add(Kit.Btn("📏 大きさ", () => RowButton(dgv, row, "btnSize")));
-        ops.Controls.Add(Kit.Btn("🧩 パーツを編集", BtnPartsEditor_Click));
-        if (kind == AssetKind.Enemy) ops.Controls.Add(Kit.Btn("🎛 敵の動きを調整", BtnEnemyTune_Click));
+        ops.Controls.Add(Kit.Btn("画像を選ぶ", () => RowButton(dgv, row, "btnSprite"), primary: true));
+        ops.Controls.Add(Kit.Btn("当たり判定", () => RowButton(dgv, row, "btnHitbox")));
+        ops.Controls.Add(Kit.Btn("大きさ", () => RowButton(dgv, row, "btnSize")));
+        ops.Controls.Add(Kit.Btn("パーツを編集", BtnPartsEditor_Click));
+        if (kind == AssetKind.Enemy) ops.Controls.Add(Kit.Btn("敵の動きを調整", BtnEnemyTune_Click));
         if ((kind == AssetKind.Enemy && typeEnum == CustomScriptEnemyType) || (kind == AssetKind.Gimmick && typeEnum == CustomScriptGimmickType))
-            ops.Controls.Add(Kit.Btn("🧩 挙動スクリプトを編集", BtnBehaviorScript_Click));
+            ops.Controls.Add(Kit.Btn("挙動スクリプトを編集", BtnBehaviorScript_Click));
         _detail.AddItem(ops);
         var spr = RowText(row, "sprite");
         _detail.AddItem(new Label { Text = spr.Length == 0 ? "画像: （未設定）" : "画像: " + spr, AutoSize = true, Font = UiTheme.Small, ForeColor = UiTheme.TextMuted, Margin = new Padding(0, 4, 0, 0) });
@@ -387,16 +398,18 @@ public partial class AssetManagerPageControl
             warn.Text = dup ? "⚠ 同じ ID がほかにもあります。ステージからの参照が混ざるので、変えてください。" : "";
             warn.Visible = dup; warn.Height = dup ? 24 : 0;
         };
-        txtName.TextChanged += (s, e) => { if (_building) return; row.Cells["name"].Value = txtName.Text; _dirty = true; ScheduleRebuild(); title.Text = $"{emoji} {(txtName.Text.Length > 0 ? txtName.Text : txtId.Text)}"; };
+        txtName.TextChanged += (s, e) => { if (_building) return; row.Cells["name"].Value = txtName.Text; _dirty = true; ScheduleRebuild(); title.Text = $"{(txtName.Text.Length > 0 ? txtName.Text : txtId.Text)}"; };
         _detail.AddItem(Kit.Field("ID（ステージが、この名前でこの物を呼びます）", txtId));
         _detail.AddItem(Kit.Field("名前", txtName));
 
         var cmbType = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = UiTheme.Base, DropDownWidth = 480 };
-        foreach (var t in types) cmbType.Items.Add(t.desc);
+        // 表示は短い日本語名だけ（以前は「4 = 歩いてくる (Walker)」のように番号と英語名が混ざっていた）。
+        // 並び順（添字＝タイプ番号）はそのままなので、選んだ位置からタイプ番号を決める仕組みは変わらない。
+        foreach (var t in types) cmbType.Items.Add(ShortTypeName(types, t.type));
         cmbType.SelectedIndex = Math.Clamp(typeEnum, 0, types.Length - 1);
         var typeRow = new Panel { Height = 34 };
         cmbType.Dock = DockStyle.Fill;
-        var btnCard = Kit.Btn("🔍 カードから選ぶ", BtnTypeCardPicker_Click);
+        var btnCard = Kit.Btn("一覧から選ぶ…", BtnTypeCardPicker_Click);
         btnCard.AutoSize = false; btnCard.Dock = DockStyle.Right; btnCard.Width = 150; btnCard.Margin = new Padding(6, 0, 0, 0);
         typeRow.Controls.Add(cmbType);
         typeRow.Controls.Add(btnCard);
@@ -585,8 +598,8 @@ public partial class AssetManagerPageControl
         var head = new Panel { Height = 40, Margin = new Padding(0, 0, 0, 4) };
         var title = new Label { Dock = DockStyle.Fill, Font = new Font("Meiryo UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Text = "🔔 " + (ce.name.Length > 0 ? ce.name : ce.id), AutoEllipsis = true };
         var acts = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
-        acts.Controls.Add(Kit.Btn("⧉ 複製", () => BtnDuplicate_Click(null, EventArgs.Empty)));
-        acts.Controls.Add(Kit.Btn("🗑 削除", DeleteCurrent, danger: true));
+        acts.Controls.Add(Kit.Btn("複製", () => BtnDuplicate_Click(null, EventArgs.Empty)));
+        acts.Controls.Add(Kit.Btn("削除", DeleteCurrent, danger: true));
         head.Controls.Add(title);
         head.Controls.Add(acts);
         _detail.AddItem(head);
@@ -604,7 +617,7 @@ public partial class AssetManagerPageControl
                 _detail.AddItem(new Label { Text = $"{i++}.  {a.action}" + (string.IsNullOrEmpty(a.param1) ? "" : $"  （{a.param1}）"), AutoSize = true, Font = UiTheme.Base, Margin = new Padding(0, 2, 0, 2) });
         }
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
-        row.Controls.Add(Kit.Btn("✎ 内容を編集", EditSelectedCommonEvent, primary: true));
+        row.Controls.Add(Kit.Btn("内容を編集", EditSelectedCommonEvent, primary: true));
         _detail.AddItem(row);
 
         _detail.ResumeLayout(true);

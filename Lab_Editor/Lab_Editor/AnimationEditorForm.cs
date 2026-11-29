@@ -1,4 +1,4 @@
-namespace Lab_Editor;
+﻿namespace Lab_Editor;
 
 // ───────────────────────────────────────────────
 //  AnimationEditorForm - スプライトシート（コマが並んだ1枚絵）からアニメーションを作る画面
@@ -81,7 +81,9 @@ public class AnimationEditorForm : EditorFormBase
     {
         // 左: アセットID + クリップ一覧
         var left = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.PanelBack };
-        var idHost = new Panel { Dock = DockStyle.Top, Height = 62, Padding = new Padding(10, 6, 10, 0) };
+        // 「対象のアセットID」の手入力欄は出さない。以前は ID を打ち間違えると、どの敵にも付かないアニメーションができた。
+        // 何のアニメーションかは、アセット管理ウィンドウの左の一覧（プレイヤー・敵）で選ぶ。値そのものは保存のために持っておく。
+        var idHost = new Panel { Dock = DockStyle.Top, Height = 62, Padding = new Padding(10, 6, 10, 0), Visible = false };
         idHost.Controls.Add(Kit.Field("対象のアセットID", _txtAssetId));
         _txtAssetId.TextChanged += (s, e) => MarkDirty();
         left.Controls.Add(_list);
@@ -134,8 +136,8 @@ public class AnimationEditorForm : EditorFormBase
         center.SizeChanged += (s, e) => { if (center.Panel1MinSize == 0) SplitLayout.Apply(center, 120, 120, Math.Max(121, (int)(center.Height * 0.52))); };
 
         LeftBar.Controls.Add(Kit.Btn("＋ クリップを追加", AddClip));
-        LeftBar.Controls.Add(Kit.Btn("⧉ 複製", Duplicate));
-        LeftBar.Controls.Add(Kit.Btn("🗑 削除", Delete, danger: true));
+        LeftBar.Controls.Add(Kit.Btn("複製", Duplicate));
+        LeftBar.Controls.Add(Kit.Btn("削除", Delete, danger: true));
     }
 
     private void BuildForm()
@@ -144,7 +146,7 @@ public class AnimationEditorForm : EditorFormBase
         _form.AddItem(Kit.Heading("🖼 スプライトシート"));
         _form.AddItem(_lblSprite);
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
-        row.Controls.Add(Kit.Btn("📁 画像を選ぶ", PickSprite, primary: true));
+        row.Controls.Add(Kit.Btn("画像を選ぶ", PickSprite, primary: true));
         _form.AddItem(row);
 
         _form.AddItem(Kit.Heading("✂ コマの分け方"));
@@ -218,9 +220,16 @@ public class AnimationEditorForm : EditorFormBase
         return bmp;
     }
 
+    // ゲームで実際に流れる動き（クリップ）の名前。
+    // ゲーム本体は動きを切り替えず、std::map（名前の順）の最初の1つだけを流す（AnimationController::LoadForAsset）。
+    // std::map の並びは UTF-8 のバイト順なので、ここでも文字コードの順（Ordinal）で比べる。
+    public static string? GameClipName(List<AnimationClip> clips) =>
+        clips.Select(c => c.name ?? "").OrderBy(n => n, StringComparer.Ordinal).FirstOrDefault();
+
     private void RebuildList()
     {
         var items = new List<CardItem>();
+        string? gameClip = GameClipName(_clips);
         foreach (var c in _clips)
         {
             using var f0 = CutFrame(Sheet(c.sprite), c, c.startFrame);
@@ -228,7 +237,8 @@ public class AnimationEditorForm : EditorFormBase
             items.Add(new CardItem
             {
                 Key = KeyFor(c), Title = c.name.Length > 0 ? c.name : "（名前なし）",
-                Subtitle = $"{frames}コマ（{c.startFrame}〜{c.endFrame}） ・ {c.fps:0.#}fps ・ {(c.loop ? "ループ" : "1回")}",
+                Subtitle = (c.name == gameClip && _clips.Count > 1 ? "ゲームで流れる ・ " : "") +
+                           $"{frames}コマ（{c.startFrame}〜{c.endFrame}） ・ {c.fps:0.#}fps ・ {(c.loop ? "ループ" : "1回")}",
                 Accent = UiTheme.KindTrigger, Icon = Kit.Thumb(f0, 40),
                 Tip = string.IsNullOrEmpty(c.sprite) ? "画像が未設定" : c.sprite,
             });
@@ -449,8 +459,7 @@ public class AnimationEditorForm : EditorFormBase
                 startFrame = c.startFrame, endFrame = c.endFrame, fps = c.fps, loop = c.loop,
             }).ToList(),
         };
-        DialogResult = DialogResult.OK;
-        Close();
+        FinishSave(); // 単独なら閉じる／アセット管理ウィンドウの中なら閉じずに保存を知らせる
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
