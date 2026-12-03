@@ -4629,6 +4629,45 @@ struct LayerGhostScope {
     LayerGhostScope(const LayerGhostScope&) = delete;
     LayerGhostScope& operator=(const LayerGhostScope&) = delete;
 };
+// ── 絵（画像）を半透明で描くための範囲指定（2026-12-03 追加）──
+// 早送りゲート・逆行ゲートは「通れる間は半透明」で位置を示すが、普通のαブレンド（DX_BLENDMODE_ALPHA）で
+// 透明度つきのゲーム画面へ描いていたため、濃さが2乗で薄まり、背景レイヤーの無いステージではほぼ消えていた
+// （色ロック足場のゴーストと同じ原因）。画像は「色に濃さを掛け済み」ではないので、PMA で直接描くこともできない。
+// そこで GimLookScope と同じく、いったん作業用の画面へ普通に描き、それを PMA_ALPHA で決めた濃さに重ねる。
+// 作業用の画面は専用（g_ghostScr）なので、外側で GimLookScope（見た目の編集・層の半透明）が動いていても壊さない。
+// active=false のときは何もしない（そのまま普通に描く）。
+static int g_ghostScr = -1, g_ghostW = 0, g_ghostH = 0;
+struct TranslucentScope {
+    bool on = false;
+    int prev = -1;
+    int alpha = 255;
+    TranslucentScope(bool active, int alpha255) : alpha(alpha255) {
+        if (!active) return;
+        prev = GetDrawScreen();
+        int w = 0, h = 0;
+        GetDrawScreenSize(&w, &h);
+        if (w <= 0 || h <= 0) return;
+        if (g_ghostScr < 0 || w != g_ghostW || h != g_ghostH) {
+            if (g_ghostScr >= 0) DeleteGraph(g_ghostScr);
+            g_ghostScr = MakeScreen(w, h, TRUE);
+            g_ghostW = w; g_ghostH = h;
+        }
+        if (g_ghostScr < 0) return; // 作れなければ、普通に（不透明で）描く。ゲームは止めない
+        SetDrawScreen(g_ghostScr);
+        ClearDrawScreen();
+        on = true;
+    }
+    ~TranslucentScope() {
+        if (!on) return;
+        SetDrawScreen(prev);
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, alpha);
+        DrawGraph(0, 0, g_ghostScr, TRUE);
+        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+    }
+    TranslucentScope(const TranslucentScope&) = delete;
+    TranslucentScope& operator=(const TranslucentScope&) = delete;
+};
+
 static inline bool GimBodyHidden(int h) { return h >= 0 && (h == g_hideBodyHandleA || h == g_hideBodyHandleB); }
 static inline int GimBodyDrawExtend(int x1, int y1, int x2, int y2, int h, int trans) {
     if (GimBodyHidden(h)) return 0;
@@ -14977,7 +15016,9 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             bool drawsGhostWhenInactive = (gim.type == GIMMICK_COLOR_LOCK_PLATFORM
                                         || gim.type == GIMMICK_BRIGHTNESS_LOCK_PLATFORM
                                         || gim.type == GIMMICK_GRADE_LOCK_PLATFORM
-                                        || gim.type == GIMMICK_REWIND_GATE); // 逆行ゲートも、通れる間は半透明で位置を示す
+                                        || gim.type == GIMMICK_REWIND_GATE      // 逆行ゲートも、通れる間は半透明で位置を示す
+                                        || gim.type == GIMMICK_FASTFORWARD_GATE); // 早送りゲートも同じ（2026-12-03：以前はここに無く、
+                                                                                  // 通れる間＝早送り中は半透明のつもりが完全に消えていた）
             if (!gim.isActive && !drawsGhostWhenInactive) continue;
 
             // 見た目の編集（色相・明るさ・透明度・上下反転）を受けているギミックは、このあとの描画を画面外へ逃がし、イテレーションの終わりに加工して重ねる
@@ -15314,10 +15355,12 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int fy1 = (int)(gim.y - cameraY);
                 int fx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int fy2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 90);
-                if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, fx1, fy1, fx2, fy2); // 角度どおりに回して描く
-                else DrawGimmickRectBox(gim, fx1, fy1, fx2, fy2, GetColor(0, 200, 255), TRUE);
-                if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                {
+                    // 通れる間（isActive=false）は半透明。作業用の画面へ描いてから濃さ 90/255 で重ねる（TranslucentScope の説明を参照）
+                    TranslucentScope ghost(!gim.isActive, 90);
+                    if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, fx1, fy1, fx2, fy2); // 角度どおりに回して描く
+                    else DrawGimmickRectBox(gim, fx1, fy1, fx2, fy2, GetColor(0, 200, 255), TRUE);
+                }
                 WorldLabel(fx1, fy1 - 18, "早送りで通れる", GetColor(0, 200, 255));
             }
             else if (gim.type == GIMMICK_ONEWAY_WALL) {
@@ -15341,11 +15384,13 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int ry1 = (int)(gim.y - cameraY);
                 int rx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int ry2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 90);
-                if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, rx1, ry1, rx2, ry2); // 角度どおりに回して描く
-                else DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), TRUE);
-                DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), FALSE);
-                if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                {
+                    // 巻き戻し中（通れる間）は半透明。作業用の画面へ描いてから濃さ 90/255 で重ねる（TranslucentScope の説明を参照）
+                    TranslucentScope ghost(!gim.isActive, 90);
+                    if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, rx1, ry1, rx2, ry2); // 角度どおりに回して描く
+                    else DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), TRUE);
+                    DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), FALSE);
+                }
                 WorldLabel(rx1, ry1 - 18, "巻き戻し中だけ通れる", GetColor(190, 120, 255));
             }
             else if (gim.type == GIMMICK_COLOR_LOCK_PLATFORM) {
