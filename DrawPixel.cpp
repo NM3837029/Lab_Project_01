@@ -3805,6 +3805,82 @@ void GetGimmickCollisionBox(const Gimmick& gim, float& outX, float& outY, float&
     outY = cy - outH * 0.5f;
 }
 
+// ── 傾けたロック足場（色ロック・明暗ロック・補正ロック足場）──
+// 2026-12-03 修正：以前はこの3つの足場を回しても、絵は水平の四角のまま、当たり判定も 45 度未満なら水平のまま
+// （45 度以上では縦横を入れ替えた箱）で、見た目にも判定にも角度が出なかった。
+// いまは、回した長方形そのものを描き、その「上の面」（坂になる）に乗れるようにする。
+bool IsLockPlatform(GimmickType t) {
+    return t == GIMMICK_COLOR_LOCK_PLATFORM || t == GIMMICK_BRIGHTNESS_LOCK_PLATFORM || t == GIMMICK_GRADE_LOCK_PLATFORM;
+}
+
+// 水平（0度・180度）ではない＝坂として扱う角度か。わずかなずれ（0.5度未満）は水平とみなし、今までどおりの判定を使う。
+bool LockPlatformIsSloped(const Gimmick& gim) {
+    float a = NormalizeAngle(gim.angle);
+    if (a < 0.0f) a = -a;
+    const float eps = 0.5f * EDIT_PI / 180.0f;
+    return a > eps && a < EDIT_PI - eps;
+}
+
+// 回した長方形（中心・幅・高さ・角度）の4つの角。描画と当たり判定の両方がここを通るので、見た目と判定がずれない。
+void GetRotatedBoxCorners(float cx, float cy, float w, float h, float angle, float outX[4], float outY[4]) {
+    const float c = cosf(angle), s = sinf(angle);
+    const float hx[4] = { -w * 0.5f,  w * 0.5f, w * 0.5f, -w * 0.5f };
+    const float hy[4] = { -h * 0.5f, -h * 0.5f, h * 0.5f,  h * 0.5f };
+    for (int i = 0; i < 4; i++) {
+        outX[i] = cx + hx[i] * c - hy[i] * s;
+        outY[i] = cy + hx[i] * s + hy[i] * c;
+    }
+}
+
+// 回したロック足場の、横位置 px における「上の面」の高さ。長方形の外なら false。
+// 4本の辺のうち、px を横切る辺の高さのいちばん上（画面では小さい y）が、その場所の床になる。
+bool LockPlatformTopY(const Gimmick& gim, float px, float& outY) {
+    float cxs[4], cys[4];
+    GetRotatedBoxCorners(gim.x + gim.width * 0.5f, gim.y + gim.height * 0.5f, (float)gim.width, (float)gim.height, gim.angle, cxs, cys);
+    bool hit = false;
+    for (int i = 0; i < 4; i++) {
+        float x1 = cxs[i], y1 = cys[i], x2 = cxs[(i + 1) % 4], y2 = cys[(i + 1) % 4];
+        if (x1 > x2) { std::swap(x1, x2); std::swap(y1, y2); }
+        if (px < x1 || px > x2 || x2 - x1 < 0.001f) continue;   // この辺は px を横切らない（縦の辺は角の点で拾われる）
+        float yy = y1 + (px - x1) / (x2 - x1) * (y2 - y1);
+        if (!hit || yy < outY) outY = yy;
+        hit = true;
+    }
+    return hit;
+}
+
+// ロック足場の板を描く。実体化中は不透明＋白い縁、まだ出ていない間は半透明のゴースト。
+// 水平なら今までどおり DrawBox（1ピクセルも変えない）、傾いていれば回した四角形を描く。
+void DrawLockPlatformBox(const Gimmick& gim, float camX, float camY, int color) {
+    if (!LockPlatformIsSloped(gim)) {
+        int x1 = (int)(gim.x - camX), y1 = (int)(gim.y - camY);
+        int x2 = (int)(gim.x + gim.spriteWidth - camX), y2 = (int)(gim.y + gim.spriteHeight - camY);
+        if (gim.isActive) {
+            DrawBox(x1, y1, x2, y2, color, TRUE);
+            DrawBox(x1, y1, x2, y2, GetColor(255, 255, 255), FALSE);
+        } else {
+            SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
+            DrawBox(x1, y1, x2, y2, color, TRUE);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+        }
+        return;
+    }
+    float px[4], py[4];
+    GetRotatedBoxCorners(gim.x + gim.spriteWidth * 0.5f - camX, gim.y + gim.spriteHeight * 0.5f - camY,
+                         (float)gim.spriteWidth, (float)gim.spriteHeight, gim.angle, px, py);
+    if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
+    DrawQuadrangleAA(px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], color, TRUE);
+    if (!gim.isActive) { SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); return; }
+    DrawQuadrangleAA(px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], GetColor(255, 255, 255), FALSE);
+}
+
+// ロック足場で「いま要る色」（1=赤 2=緑 3=青）。傾けると60度ごとに1段ずつ進む（更新処理の判定と同じ式）。
+// 以前の絵は param の色のままだったので、傾けて要る色が変わっても、画面からは分からなかった。
+int ColorLockRequiredColor(const Gimmick& gim, int tiltSteps) {
+    int requiredColor = gim.param.empty() ? 1 : atoi(gim.param.c_str());
+    return ((((requiredColor - 1 + tiltSteps) % 3) + 3) % 3) + 1;
+}
+
 // 選択中のギミックに出す「つまみ」の大きさ(px)と位置。
 //
 // 大きさを変える操作は、もともと「Sキーを押しながら、まだ選んでいない相手をクリックして、
@@ -4670,6 +4746,20 @@ bool CheckPlatformCollision(float& x, float& y, float& vy, int width, int height
                         vy = 0.0f;
                         return true;
                     }
+                }
+            }
+        }
+        else if (IsLockPlatform(gim.type) && LockPlatformIsSloped(gim)) {
+            // 傾けたロック足場：回した長方形の「上の面」（坂）に乗る。回る橋と同じく、足元の中心の高さで決める。
+            // 水平（0度・180度）のときは、下の今までの判定（箱の上面）をそのまま使う。
+            float topY;
+            if (vy >= 0 && LockPlatformTopY(gim, footX, topY)) {
+                float threshold = vy + 8.0f;
+                if (footY >= topY && footY <= topY + threshold) {
+                    y = topY - objH;
+                    vy = 0.0f;
+                    if (outGimmickIndex) *outGimmickIndex = (int)gi;
+                    return true;
                 }
             }
         }
@@ -13899,9 +13989,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         // 編集リアクション：
                         //  ・傾ける   → 要求する色が赤→緑→青と1段ずつ進む（足場の出し方を組み替えられる）。
                         //  ・向き反転 → 条件が反転し「その色以外なら実体化する」足場になる。
-                        int requiredColor = gim.param.empty() ? 1 : atoi(gim.param.c_str());
-                        // 60度ごとに1色ずらす。負の傾きでも正しく巡回するよう剰余を正規化する
-                        requiredColor = ((((requiredColor - 1 + gr.tiltSteps) % 3) + 3) % 3) + 1;
+                        // 60度ごとに1色ずらす（描画と同じ関数を使い、見えている色と判定の色を必ずそろえる）
+                        int requiredColor = ColorLockRequiredColor(gim, gr.tiltSteps);
                         bool colorMatch = (requiredColor == playerColorFilter);
                         gim.isActive = gr.flipped ? !colorMatch : colorMatch;
                     }
@@ -15180,40 +15269,19 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 WorldLabel(rx1, ry1 - 18, "巻き戻し中だけ通れる", GetColor(190, 120, 255));
             }
             else if (gim.type == GIMMICK_COLOR_LOCK_PLATFORM) {
-                // 色ロック足場：実体化中は不透明、不一致中は色付きの半透明ゴーストで位置だけ示す
-                int requiredColor = gim.param.empty() ? 1 : atoi(gim.param.c_str());
+                // 色ロック足場：実体化中は不透明、不一致中は色付きの半透明ゴーストで位置だけ示す。
+                // 色は「いま要る色」（傾けると60度ごとに変わる）、形は傾きどおりに回して描く。
+                int requiredColor = ColorLockRequiredColor(gim, GetGimmickEditReaction(gim).tiltSteps);
                 int lockColor = requiredColor == 2 ? GetColor(80, 220, 80)
                                : requiredColor == 3 ? GetColor(80, 140, 255)
                                                      : GetColor(255, 90, 90);
-                int lx1 = (int)(gim.x - cameraX);
-                int ly1 = (int)(gim.y - cameraY);
-                int lx2 = (int)(gim.x + gim.spriteWidth - cameraX);
-                int ly2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (gim.isActive) {
-                    DrawBox(lx1, ly1, lx2, ly2, lockColor, TRUE);
-                    DrawBox(lx1, ly1, lx2, ly2, GetColor(255, 255, 255), FALSE);
-                } else {
-                    SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
-                    DrawBox(lx1, ly1, lx2, ly2, lockColor, TRUE);
-                    SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-                }
+                DrawLockPlatformBox(gim, cameraX, cameraY, lockColor);
             }
             else if (gim.type == GIMMICK_BRIGHTNESS_LOCK_PLATFORM) {
                 // 明暗ロック足場：実体化中は不透明、不一致中は半透明のゴーストで位置だけ示す
                 bool wantsBright = (gim.param == "bright");
                 int lockColor = wantsBright ? GetColor(255, 240, 150) : GetColor(60, 60, 90);
-                int bx1 = (int)(gim.x - cameraX);
-                int by1 = (int)(gim.y - cameraY);
-                int bx2 = (int)(gim.x + gim.spriteWidth - cameraX);
-                int by2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (gim.isActive) {
-                    DrawBox(bx1, by1, bx2, by2, lockColor, TRUE);
-                    DrawBox(bx1, by1, bx2, by2, GetColor(255, 255, 255), FALSE);
-                } else {
-                    SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
-                    DrawBox(bx1, by1, bx2, by2, lockColor, TRUE);
-                    SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-                }
+                DrawLockPlatformBox(gim, cameraX, cameraY, lockColor); // 傾きどおりに回して描く
             }
             else if (gim.type == GIMMICK_GRADE_LOCK_PLATFORM) {
                 // 補正ロック足場：実体化中は不透明、不成立の間は半透明のゴーストで位置だけ示す。
@@ -15223,16 +15291,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 (void)glDef;
                 int gx1 = (int)(gim.x - cameraX);
                 int gy1 = (int)(gim.y - cameraY);
-                int gx2 = (int)(gim.x + gim.spriteWidth - cameraX);
-                int gy2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (gim.isActive) {
-                    DrawBox(gx1, gy1, gx2, gy2, lockColor, TRUE);
-                    DrawBox(gx1, gy1, gx2, gy2, GetColor(255, 255, 255), FALSE);
-                } else {
-                    SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
-                    DrawBox(gx1, gy1, gx2, gy2, lockColor, TRUE);
-                    SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-                }
+                DrawLockPlatformBox(gim, cameraX, cameraY, lockColor); // 傾きどおりに回して描く
                 std::string glLabel = GradeConditionLabel(gim);
                 DrawString(gx1, gy1 - 18, glLabel.c_str(), gim.isActive ? GetColor(255, 255, 255) : GetColor(200, 200, 200));
             }
