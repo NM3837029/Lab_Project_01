@@ -3813,6 +3813,13 @@ bool IsLockPlatform(GimmickType t) {
     return t == GIMMICK_COLOR_LOCK_PLATFORM || t == GIMMICK_BRIGHTNESS_LOCK_PLATFORM || t == GIMMICK_GRADE_LOCK_PLATFORM;
 }
 
+// 傾けると「坂」として乗れる足場（上からだけ乗る、薄い板の足場）。
+// ロック足場3つに加え、動く足場・コマ送りリフト・落下リフト（2026-12-03 追加。以前は回しても水平のまま乗れ、
+// 45度以上では縦長の箱になって、水平に描かれた板と判定が食い違っていた）。
+bool IsTiltablePlatform(GimmickType t) {
+    return IsLockPlatform(t) || t == GIMMICK_MOVING_PLATFORM || t == GIMMICK_FRAMESTEP_LIFT || t == GIMMICK_FALLING_LIFT;
+}
+
 // 水平（0度・180度）ではない＝坂として扱う角度か。わずかなずれ（0.5度未満）は水平とみなし、今までどおりの判定を使う。
 bool LockPlatformIsSloped(const Gimmick& gim) {
     float a = NormalizeAngle(gim.angle);
@@ -4625,6 +4632,34 @@ void DrawGimmickRotated(const Gimmick& gim, int handle, float camX, float camY,
     DrawRotaGraph3((int)cx, (int)cy, imgW / 2, imgH / 2, rateX, rateY, gim.angle, handle, TRUE, FALSE);
 }
 
+// ── 角度を描かずにいたギミックを、角度どおりに描くための共通処理（2026-12-03）──
+// 編集ツールの回転は、ほとんどのギミックの angle を変えるのに、落下リフト・動く足場・早送りゲート・地面などの
+// 型ごとの描画が DrawExtendGraph / DrawBox で水平に描いていたため、回しても見た目が変わらなかった
+// （45度以上では当たり判定だけ縦横が入れ替わり、絵と判定が食い違った）。
+// 角度が 0 のときは今までと同じ呼び出しをそのまま使う（1ピクセルも変えない）。
+
+// いまの角度（配置時の角度を含む）が 0 でないか
+bool GimmickHasAngle(const Gimmick& g) { return fabsf(NormalizeAngle(g.angle)) > 0.0005f; }
+
+// 画面の矩形 (x1,y1)-(x2,y2) に引き伸ばして描く絵を、矩形の中心で角度どおりに回して描く
+void DrawGimmickImageBox(const Gimmick& g, int handle, int x1, int y1, int x2, int y2) {
+    if (handle < 0 || GimBodyHidden(handle)) return; // 本体パーツが代わりに描いている絵は描かない
+    if (!GimmickHasAngle(g)) { (DrawExtendGraph)(x1, y1, x2, y2, handle, TRUE); return; }
+    int imgW = 1, imgH = 1;
+    GetGraphSize(handle, &imgW, &imgH);
+    if (imgW <= 0) imgW = 1;
+    if (imgH <= 0) imgH = 1;
+    (DrawRotaGraph3)((x1 + x2) / 2, (y1 + y2) / 2, imgW / 2, imgH / 2, (double)(x2 - x1) / imgW, (double)(y2 - y1) / imgH, g.angle, handle, TRUE, FALSE);
+}
+
+// 画像の無いときの代わりの四角を、矩形の中心で角度どおりに回して描く（fill=FALSE なら枠だけ）
+void DrawGimmickRectBox(const Gimmick& g, int x1, int y1, int x2, int y2, unsigned int color, int fill) {
+    if (!GimmickHasAngle(g)) { DrawBox(x1, y1, x2, y2, color, fill); return; }
+    float px[4], py[4];
+    GetRotatedBoxCorners((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, (float)(x2 - x1), (float)(y2 - y1), g.angle, px, py);
+    DrawQuadrangleAA(px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], color, fill);
+}
+
 // ScriptActorへ「編集で何をされたか」と画面エフェクトの現在値を詰める。
 //
 // 敵本体・敵のパーツ・ギミック本体・ギミックのパーツの4箇所から呼ばれる。
@@ -4749,8 +4784,8 @@ bool CheckPlatformCollision(float& x, float& y, float& vy, int width, int height
                 }
             }
         }
-        else if (IsLockPlatform(gim.type) && LockPlatformIsSloped(gim)) {
-            // 傾けたロック足場：回した長方形の「上の面」（坂）に乗る。回る橋と同じく、足元の中心の高さで決める。
+        else if (IsTiltablePlatform(gim.type) && LockPlatformIsSloped(gim)) {
+            // 傾けた板の足場（ロック足場・動く足場・コマ送りリフト・落下リフト）：回した長方形の「上の面」（坂）に乗る。回る橋と同じく、足元の中心の高さで決める。
             // 水平（0度・180度）のときは、下の今までの判定（箱の上面）をそのまま使う。
             float topY;
             if (vy >= 0 && LockPlatformTopY(gim, footX, topY)) {
@@ -10595,10 +10630,15 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         float objW = (float)player.width * player.scale;
                         float objH = (float)player.height * player.scale;
                         float footY = player.y + objH;
-                        // プレイヤーがこのリフトに乗っているかチェック
-                        if (player.vy >= 0.0f && player.x + objW >= gim.x && player.x <= gim.x + gim.spriteWidth) {
+                        // プレイヤーがこのリフトに乗っているかチェック。
+                        // 傾けたリフトは坂として乗るので、足元の中心の位置での坂の高さと比べる（着地の判定 CheckPlatformCollision と同じ）。
+                        const bool liftSloped = LockPlatformIsSloped(gim);
+                        float liftTopY = gim.y;
+                        const bool overLift = liftSloped ? LockPlatformTopY(gim, player.x + objW * 0.5f, liftTopY)
+                                                         : (player.x + objW >= gim.x && player.x <= gim.x + gim.spriteWidth);
+                        if (player.vy >= 0.0f && overLift) {
                             float threshold = player.vy + 8.0f;
-                            if (footY >= gim.y && footY <= gim.y + threshold) {
+                            if (footY >= liftTopY - (liftSloped ? 1.0f : 0.0f) && footY <= liftTopY + threshold) {
                                 const float liftOldY = gim.y;
                                 gim.y += cosf(lr.tilt) * sinkSpeed * pts; // ゆっくり降下
                                 gim.x += sinf(lr.tilt) * sinkSpeed * pts; // 傾けた向きへ滑る
@@ -14988,7 +15028,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     const int lift = (int)(ImageOpaqueTopRatio(lfPath) * (float)(y2 - y1) + 0.5f);
                     y1 -= lift; y2 -= lift;
                 }
-                DrawExtendGraph(x1, y1, x2, y2, useHandle, TRUE);
+                DrawGimmickImageBox(gim, useHandle, x1, y1, x2, y2); // 角度どおりに回して描く
                 if (gim.isPaused) WorldLabel(x1, y1 - 20, "停止中", GetColor(255, 255, 100));
                 else if (gim.isRewinding) WorldLabel(x1, y1 - 20, "巻き戻し中", GetColor(255, 100, 100));
             }
@@ -15031,7 +15071,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 } else if (isActiveState) {
                     SetDrawBright(100, 255, 100); // 起動時は緑っぽく
                 }
-                DrawExtendGraph(x1, y1, x2, y2, useHandle, TRUE);
+                DrawGimmickImageBox(gim, useHandle, x1, y1, x2, y2); // 角度どおりに回して描く
                 SetDrawBright(255, 255, 255);
 
                 // 「どれだけ広げれば足りるのか」をスイッチの上に出す。
@@ -15069,7 +15109,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int y1 = (int)(gim.y - cameraY);
                 int x2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int y2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                DrawExtendGraph(x1, y1, x2, y2, useHandle, TRUE);
+                DrawGimmickImageBox(gim, useHandle, x1, y1, x2, y2); // 角度どおりに回して描く
                 if (gim.isPaused) WorldLabel(x1, y1 - 20, "停止中", GetColor(255, 255, 100));
                 else if (gim.isRewinding) WorldLabel(x1, y1 - 20, "巻き戻し中", GetColor(255, 100, 100));
             }
@@ -15094,7 +15134,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int y1 = (int)(gim.y - cameraY);
                 int x2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int y2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                DrawExtendGraph(x1, y1, x2, y2, useHandle, TRUE);
+                DrawGimmickImageBox(gim, useHandle, x1, y1, x2, y2); // 角度どおりに回して描く
             }
             else if (gim.type == GIMMICK_SPIKES) {
                 // トゲトゲ画像を描画（カスタムスプライト優先）。
@@ -15121,16 +15161,27 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int y1 = (int)(gim.y - cameraY);
                 int y2 = (int)(gim.y + gim.spriteHeight - cameraY);
                 
+                // 傾いているときは、並べる1枚ずつを地面の中心で回した位置に、同じ角度で描く（角度 0 なら今までどおり）
+                const bool groundTilted = GimmickHasAngle(gim);
+                const float gcxG = gim.x + gim.spriteWidth * 0.5f - cameraX, gcyG = gim.y + gim.spriteHeight * 0.5f - cameraY;
+                const float gcs = cosf(gim.angle), gsn = sinf(gim.angle);
                 for (float x = 0; x < gim.spriteWidth; x += tileW) {
                     float drawW = tileW;
                     if (x + tileW > gim.spriteWidth) drawW = gim.spriteWidth - x;
                     if (drawW <= 0.0f) break;
-                    
+
                     int x1 = startX + (int)x;
                     int x2 = startX + (int)(x + drawW);
                     int srcW = (int)((drawW / tileW) * imgW);
-                    
-                    DrawRectExtendGraph(x1, y1, x2, y2, 0, 0, srcW, imgH, useHandle, TRUE);
+
+                    if (!groundTilted) {
+                        DrawRectExtendGraph(x1, y1, x2, y2, 0, 0, srcW, imgH, useHandle, TRUE);
+                    } else if (srcW > 0) {
+                        // この1枚の中心の、地面の中心からのずれ（横だけ）を回す
+                        float ox = (x + drawW * 0.5f) - gim.spriteWidth * 0.5f;
+                        DrawRectRotaGraph3((int)(gcxG + ox * gcs), (int)(gcyG + ox * gsn), 0, 0, srcW, imgH, srcW / 2, imgH / 2,
+                                           (double)drawW / srcW, (double)gim.spriteHeight / imgH, gim.angle, useHandle, TRUE, FALSE);
+                    }
                 }
             }
             else if (gim.type == GIMMICK_CHIKUWA_BLOCK) {
@@ -15196,8 +15247,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int cy1 = (int)(gim.y - cameraY);
                 int cx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int cy2 = (int)(gim.y + gim.spriteHeight - cameraY);
-                if (gim.handle >= 0) DrawExtendGraph(cx1, cy1, cx2, cy2, gim.handle, TRUE);
-                else DrawBox(cx1, cy1, cx2, cy2, GetColor(128, 0, 128), TRUE);
+                if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, cx1, cy1, cx2, cy2); // 角度どおりに回して描く
+                else DrawGimmickRectBox(gim, cx1, cy1, cx2, cy2, GetColor(128, 0, 128), TRUE);
             }
             else if (gim.type == GIMMICK_MOVING_PLATFORM || gim.type == GIMMICK_FRAMESTEP_LIFT) {
                 // 動く足場／コマ送りリフトの描画（カスタムスプライト優先、無ければ木目調の板）
@@ -15206,10 +15257,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int mx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int my2 = (int)(gim.y + gim.spriteHeight - cameraY);
                 if (gim.handle >= 0) {
-                    DrawExtendGraph(mx1, my1, mx2, my2, gim.handle, TRUE);
+                    DrawGimmickImageBox(gim, gim.handle, mx1, my1, mx2, my2); // 角度どおりに回して描く（傾けると動く向きも変わる）
                 } else {
-                    DrawBox(mx1, my1, mx2, my2, GetColor(180, 140, 90), TRUE);
-                    DrawBox(mx1, my1, mx2, my2, GetColor(90, 60, 30), FALSE);
+                    DrawGimmickRectBox(gim, mx1, my1, mx2, my2, GetColor(180, 140, 90), TRUE);
+                    DrawGimmickRectBox(gim, mx1, my1, mx2, my2, GetColor(90, 60, 30), FALSE);
                 }
                 if (gim.type == GIMMICK_FRAMESTEP_LIFT) WorldLabel(mx1, my1 - 18, "コマ送り", GetColor(255, 255, 0));
             }
@@ -15224,8 +15275,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     DrawGimmickRotated(gim, gim.handle, cameraX, cameraY,
                                        gim.x, gim.y, gim.spriteWidth, gim.spriteHeight);
                 } else {
-                    DrawBox(rx1, ry1, rx2, ry2, GetColor(120, 120, 125), TRUE);
-                    DrawBox(rx1, ry1, rx2, ry2, GetColor(60, 60, 65), FALSE);
+                    DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(120, 120, 125), TRUE);
+                    DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(60, 60, 65), FALSE);
                 }
             }
             else if (gim.type == GIMMICK_FASTFORWARD_GATE) {
@@ -15235,8 +15286,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int fx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int fy2 = (int)(gim.y + gim.spriteHeight - cameraY);
                 if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 90);
-                if (gim.handle >= 0) DrawExtendGraph(fx1, fy1, fx2, fy2, gim.handle, TRUE);
-                else DrawBox(fx1, fy1, fx2, fy2, GetColor(0, 200, 255), TRUE);
+                if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, fx1, fy1, fx2, fy2); // 角度どおりに回して描く
+                else DrawGimmickRectBox(gim, fx1, fy1, fx2, fy2, GetColor(0, 200, 255), TRUE);
                 if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
                 WorldLabel(fx1, fy1 - 18, "早送りで通れる", GetColor(0, 200, 255));
             }
@@ -15262,9 +15313,9 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int rx2 = (int)(gim.x + gim.spriteWidth - cameraX);
                 int ry2 = (int)(gim.y + gim.spriteHeight - cameraY);
                 if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 90);
-                if (gim.handle >= 0) DrawExtendGraph(rx1, ry1, rx2, ry2, gim.handle, TRUE);
-                else DrawBox(rx1, ry1, rx2, ry2, GetColor(190, 120, 255), TRUE);
-                DrawBox(rx1, ry1, rx2, ry2, GetColor(190, 120, 255), FALSE);
+                if (gim.handle >= 0) DrawGimmickImageBox(gim, gim.handle, rx1, ry1, rx2, ry2); // 角度どおりに回して描く
+                else DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), TRUE);
+                DrawGimmickRectBox(gim, rx1, ry1, rx2, ry2, GetColor(190, 120, 255), FALSE);
                 if (!gim.isActive) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
                 WorldLabel(rx1, ry1 - 18, "巻き戻し中だけ通れる", GetColor(190, 120, 255));
             }
@@ -15308,11 +15359,11 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 if (gsPressed && gsDef != nullptr && gsDef->graphHandleAlt >= 0) sHandle = gsDef->graphHandleAlt;
                 if (sHandle >= 0) {
                     if (gsPressed && !(gsDef != nullptr && gsDef->graphHandleAlt >= 0)) SetDrawBright(100, 255, 100);
-                    DrawExtendGraph(sx1, sy1, sx2, sy2, sHandle, TRUE);
+                    DrawGimmickImageBox(gim, sHandle, sx1, sy1, sx2, sy2); // 角度どおりに回して描く
                     SetDrawBright(255, 255, 255);
                 } else {
-                    DrawBox(sx1, sy1, sx2, sy2, gsPressed ? GetColor(110, 220, 120) : GetColor(120, 120, 130), TRUE);
-                    DrawBox(sx1, sy1, sx2, sy2, GetColor(255, 255, 255), FALSE);
+                    DrawGimmickRectBox(gim, sx1, sy1, sx2, sy2, gsPressed ? GetColor(110, 220, 120) : GetColor(120, 120, 130), TRUE);
+                    DrawGimmickRectBox(gim, sx1, sy1, sx2, sy2, GetColor(255, 255, 255), FALSE);
                 }
                 // 条件の色の小さな印（スイッチの隅）
                 DrawBox(sx1 + 2, sy1 + 2, sx1 + 8, sy1 + 8, GradeConditionColor(gim), TRUE);
