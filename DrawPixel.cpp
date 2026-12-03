@@ -6052,8 +6052,16 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 【注意】DrawRectExtendGraph の元画像の指定は「左上x,y と 幅,高さ」。右下の座標ではない。
         // 以前はここへ右下の座標（srcX+srcW）を渡していたため、ズームすると元画像の範囲が実際より大きくなり、
         // 倍率が足りない・右下に黒い余白が出る、という崩れ方をしていた（等倍のときは srcX=0 なので偶然正しく見えていた）。
+        // 【2026-12-03 修正】gameScreen は透明度つきの画面で、そこへ描いた半透明の物は「色に濃さを掛け済み」の形で入っている。
+        // 以前は普通のαブレンドで重ねていたため、濃さがもう一度掛かって2乗になり、背景レイヤーの無いステージ
+        // （何も描かれない所が透明のまま残る）では、色ロック足場のゴースト・半透明のゲート・ゾーンの塗りなどが
+        // ほとんど見えなかった（実測：濃さ 60/255 の青が、背景との差 4〜5 しか出ない）。
+        // 掛け済みの形のまま重ねるブレンド（DX_BLENDMODE_PMA_ALPHA）にして、狙った濃さで見えるようにする。
+        // 不透明な所（背景レイヤーのあるステージは画面全体）は、どちらのブレンドでも結果が同じなので変わらない。
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 255);
         ColorGrade::DrawGraded(destX, destY, destX + destW, destY + destH, srcX, srcY, srcW, srcH, srcHandle,
                                fxCurTintR * fxCurBright, fxCurTintG * fxCurBright, fxCurTintB * fxCurBright);
+        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
         SetDrawMode(DX_DRAWMODE_NEAREST);
     };
     std::vector<Bullet> bullets(MAX_BULLETS);
@@ -15288,7 +15296,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 int centerY = (int)(gim.y - cameraY);
 
                 // 範囲全体のうっすらとした塗り（従来通り範囲を把握しやすくする）
-                SetDrawBlendMode(DX_BLENDMODE_ALPHA, 25);
+                // 2026-12-03：半透明は PMA_ALPHA で描く。透明度つきのゲーム画面へ普通のαで描くと濃さが2乗で薄まり、
+                // 背景の無いステージでは範囲も輪もほぼ見えなかった（色ロック足場のゴーストと同じ原因・同じ直し方。
+                // 図形は色が不透明なので、PMA でそのまま描ける）。
+                SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 25);
                 DrawCircle(centerX, centerY, (int)radius, GetColor(0, 255, 255), TRUE);
                 SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
 
@@ -15299,7 +15310,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     float ringRadius = radius * phase;
                     int alpha = (int)(180 * (1.0f - phase));
                     if (alpha < 0) alpha = 0;
-                    SetDrawBlendMode(DX_BLENDMODE_ALPHA, alpha);
+                    SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, alpha);
                     DrawCircle(centerX, centerY, (int)ringRadius, GetColor(0, 255, 255), FALSE);
                 }
                 SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
@@ -15455,7 +15466,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                : gim.type == GIMMICK_COLOR_ZONE     ? GetColor(220, 120, 255)
                                : gim.type == GIMMICK_ZOOM_LENS      ? GetColor(120, 220, 255)
                                                                       : GetColor(160, 160, 255);
-                SetDrawBlendMode(DX_BLENDMODE_ALPHA, 50);
+                // 半透明の塗りは PMA_ALPHA で描く（時間停止無効フィールドと同じ理由。普通のαだと背景の無いステージでほぼ見えない）
+                SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 50);
                 DrawBox(zx1, zy1, zx2, zy2, zoneColor, TRUE);
                 SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
                 DrawBox(zx1, zy1, zx2, zy2, zoneColor, FALSE);
