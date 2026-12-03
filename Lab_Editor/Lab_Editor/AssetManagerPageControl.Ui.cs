@@ -16,8 +16,27 @@ namespace Lab_Editor;
 //        （画像・当たり判定・大きさ・パーツ／ID・名前・タイプ／HP・大きさ／タイプごとの調整項目／編集の禁止）
 //   下 : 新しく作る（メニュー）・テンプレートやプリセットから作る・保存
 // ======================================================
-public partial class AssetManagerPageControl
+public partial class AssetManagerPageControl : IAssetHubPage
 {
+    // ── 素材パネルとの約束：画像をダブルクリック／ドラッグで、選んでいる敵・ギミック・アイテムの画像にする ──
+    public string? DescribeUse(AssetFile f) =>
+        f.Kind == AssetFileKind.Image && _curRow != null ? $"「{(RowText(_curRow, "name") is { Length: > 0 } n ? n : RowText(_curRow, "id"))}」の画像にする" : null;
+    public bool UseAsset(AssetFile f)
+    {
+        if (f.Kind != AssetFileKind.Image || _curDgv == null || _curRow == null) return false;
+        _curRow.Cells["sprite"].Value = f.Rel;
+        _thumbs.Forget(f.Rel);
+        OnRowChanged(_curDgv, _curRow);
+        return true;
+    }
+    // 「使われている場所」から来たとき：ID でその物を選ぶ
+    public void Reveal(string key)
+    {
+        foreach (var dgv in new[] { dgvEnemies, dgvGimmicks, dgvItems })
+            foreach (DataGridViewRow r in dgv.Rows)
+                if (!r.IsNewRow && RowText(r, "id") == key) { _txtSearch.Text = ""; SelectRow(dgv, r); return; }
+    }
+
     // 画面に出さない「データ置き場」の表3つ（行がそのまま1件の定義にあたる）を載せておく入れ物。
     private Panel _modelHost = null!;
 

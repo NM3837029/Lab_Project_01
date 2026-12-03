@@ -436,7 +436,7 @@ public sealed class ImageViewport : Control
 // ・Ctrl+Z / Ctrl+Y は、子クラスが InitUndo で渡した処理に流す
 // 保存の中身（結果を各 Result プロパティへ入れて DialogResult.OK で閉じる）は子クラスが OnSave で行う。
 // ───────────────────────────────────────────────
-public abstract class EditorFormBase : Form
+public abstract class EditorFormBase : Form, IAssetHubPage
 {
     protected readonly Panel Body = new() { Dock = DockStyle.Fill, BackColor = UiTheme.PanelBack };
     protected readonly FlowLayoutPanel LeftBar = new() { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = new Padding(14, 12, 0, 8), BackColor = UiTheme.CardBack };
@@ -465,7 +465,13 @@ public abstract class EditorFormBase : Form
     // 保存していない変更があるか（ページを移る・ウィンドウを閉じるときの確認に使う）
     public bool HasUnsavedChanges => _dirty;
 
-    // 組み込みモードへ切り替える。枠なしの子ウィンドウにして、下のボタンを「保存」「変更を捨てる」に変える。
+    // 組み込みモードへ切り替える。枠なしの子ウィンドウにして、ボタンを「保存」「変更を捨てる」に変える。
+    //
+    // 【ボタンの置き場所を上の1本にまとめた理由】（docs/asset_hub_redesign.md の F3）
+    // 以前は「元に戻す／やり直す」が右上、ページの操作（追加・複製・削除）が左下、「保存」が右下と、
+    // 3か所に分かれていて、目と手が画面の上下を行き来した。組み込みモードでは下の帯をやめ、
+    //   [見出し] [ページの操作…]  ……  [元に戻す][やり直す] | [変更を捨てる][保存]
+    // の1本のツールバーにする（縦に 56px 空くぶん、作業の場所が広くなる）。
     public void EmbedForHost()
     {
         Hosted = true;
@@ -478,7 +484,43 @@ public abstract class EditorFormBase : Form
         _headTip.SetToolTip(_btnSave, "保存する（Ctrl+S）。このウィンドウは閉じません");
         _btnCancel.Text = "変更を捨てる";
         _headTip.SetToolTip(_btnCancel, "最後に保存した状態に戻す");
+
+        // 下の帯をやめ、中身を上のツールバーへ移す
+        _foot.Visible = false;
+        _head.SuspendLayout();
+        _head.Height = UiTheme.S(this, 44);
+        _title.AutoSize = true;
+        _title.Font = UiTheme.Heading;
+        _title.Dock = DockStyle.Left;
+        _title.Padding = new Padding(14, UiTheme.S(this, 12), 14, 0);
+        LeftBar.Parent?.Controls.Remove(LeftBar);
+        LeftBar.Padding = new Padding(0, UiTheme.S(this, 8), 0, 0);
+        LeftBar.BackColor = UiTheme.CardBack;
+        // Dock の決まり：あとから足したものが外側。左から [見出し][ページの操作] にするため、操作 → 見出しの順に足す。
+        _head.Controls.Remove(_title);
+        _head.Controls.Add(LeftBar);
+        _head.Controls.Add(_title);
+        _headRight.Padding = new Padding(0, UiTheme.S(this, 8), 12, 0);
+        if (_btnUndo != null)
+            _headRight.Controls.Add(new Panel { Width = 1, Height = UiTheme.S(this, 24), BackColor = UiTheme.CardBorder, Margin = new Padding(6, 2, 10, 0) });
+        _btnCancel.Parent?.Controls.Remove(_btnCancel);
+        _btnSave.Parent?.Controls.Remove(_btnSave);
+        _btnCancel.Margin = new Padding(0, 0, 6, 0);
+        _btnCancel.Padding = new Padding(8, 4, 8, 4);
+        _btnSave.Padding = new Padding(14, 4, 14, 4);
+        _headRight.Controls.Add(_btnCancel);
+        _headRight.Controls.Add(_btnSave);
+        _head.ResumeLayout(true);
     }
+
+    // ── 素材パネル（アセット管理ウィンドウの下）との約束。使う画面だけが中身を書く ──
+    public virtual string? DescribeUse(AssetFile f) => null;
+    public virtual bool UseAsset(AssetFile f) => false;
+    public virtual void Reveal(string key) { }
+    // 組み込まれているアセット管理ウィンドウ（単独のダイアログなら null）
+    protected AssetHubForm? Hub => Parent?.FindForm() as AssetHubForm ?? (Parent?.Parent?.FindForm() as AssetHubForm);
+    // 「ダブルクリックで：」の文を、選んでいる物が変わったときに出し直してもらう
+    protected void RefreshAssetHint() => Hub?.RefreshBrowserHint();
 
     // 外（アセット管理ウィンドウ）から保存を頼む。入力エラーなどで保存しなかったら false。
     public bool SaveFromHost()
@@ -512,6 +554,8 @@ public abstract class EditorFormBase : Form
 
     // 子クラスが「何か変えた」と知らせる（キャンセル確認に使う）。
     protected void MarkDirty() => _dirty = true;
+    // 「変更なし」に戻す（変更を捨てて、別のものを読み込み直すとき）
+    protected void ClearDirty() => _dirty = false;
     protected bool IsDirty => _dirty;
 
     protected EditorFormBase(string title, string subtitle, Size size, Size minSize)

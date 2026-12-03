@@ -25,6 +25,26 @@ struct AnimationClip {
     float fps = 8.0f;       // 1秒間に何コマ進めるか（フレームレート）
     bool loop = true;       // trueならendFrameまで到達したらstartFrameに戻ってループ再生する。falseなら最後のフレームで停止する
     int srcW = 0, srcH = 0; // スプライトシート全体サイズ（画像全体の幅と高さ。1コマ分のサイズを求めるのに使う）
+
+    // 2026-11-29 追加：コマの順番とコマごとの長さ（Lab_Editor のアニメーションのタイムラインで作る）。
+    // 以前は「開始コマ〜終了コマの連番、全コマ同じ速さ」しか表せず、コマの並べ替え・削除・複製（同じ絵で溜める）・
+    // コマごとの長さ（決めの絵だけ長く見せる）ができなかった。
+    //   frames   : 流すコマの番号を、流す順に並べたもの。空なら従来どおり startFrame〜endFrame の連番
+    //   frameSec : frames の各コマを見せる長さ（秒）。0 以下・足りない分は 1/fps（従来の速さ）
+    // JSON では "frames"（整数の配列）と "frameMs"（ミリ秒の整数の配列）。どちらも、使わないときはエディタが書かない。
+    // 古いゲームがこの JSON を読んでも、startFrame / endFrame は最初と最後のコマを指すので、連番として動き続ける。
+    std::vector<int> frames;
+    std::vector<float> frameSec;
+
+    // 何コマ目（流す順で）の、シート上のコマ番号
+    int FrameAt(int seq) const { return frames.empty() ? startFrame + seq : frames[seq]; }
+    // 流すコマの数
+    int Count() const { return frames.empty() ? (endFrame - startFrame + 1) : (int)frames.size(); }
+    // 何コマ目（流す順で）を見せる長さ（秒）。0 なら進めない
+    float DurationAt(int seq) const {
+        if (seq >= 0 && seq < (int)frameSec.size() && frameSec[seq] > 0.0f) return frameSec[seq];
+        return fps > 0.0f ? 1.0f / fps : 0.0f;
+    }
 };
 
 // スプライトシートを使ったアニメーション再生・描画を管理するクラス。
@@ -35,6 +55,7 @@ public:
     int currentFrame = 0;    // 現在表示しているフレーム（コマ）番号
     float timer = 0.0f;      // 次のフレームに進むまでの経過時間を貯めるタイマー（秒）
     bool finished = false;   // ループしないクリップが最後まで再生し終わったかどうかのフラグ
+    int seqIndex = 0;        // いま流しているのが「流す順で何コマ目」か（currentFrame はシート上の番号）
 
     // 指定したアセットIDに対応するアニメーションクリップ一覧を、assets/animations.jsonから読み込む関数。
     // assetId    : どのアセットのアニメーション設定を読み込むかを指定するID
@@ -87,6 +108,13 @@ public:
                 clip.endFrame    = cj.value("endFrame", 0);
                 clip.fps         = cj.value("fps", 8.0f);
                 clip.loop        = cj.value("loop", true);
+                // コマの順番とコマごとの長さ（無ければ空のまま＝従来どおりの連番・同じ速さ）
+                if (cj.contains("frames") && cj["frames"].is_array()) {
+                    for (const auto& fj : cj["frames"]) if (fj.is_number_integer()) clip.frames.push_back(fj.get<int>());
+                }
+                if (!clip.frames.empty() && cj.contains("frameMs") && cj["frameMs"].is_array()) {
+                    for (const auto& mj : cj["frameMs"]) clip.frameSec.push_back(mj.is_number() ? mj.get<float>() / 1000.0f : 0.0f);
+                }
 
                 // スプライト画像のパスが指定されている場合のみ、実際に画像を読み込む。
                 if (!spritePath.empty()) {
@@ -111,6 +139,10 @@ public:
         // デフォルトの再生対象として設定しておく。
         if (!clipsMap.empty()) {
             currentClip = clipsMap.begin()->first;
+            // 最初に見せるコマを、そのクリップの1コマ目に合わせる。
+            // 以前は 0 のままだったため、開始コマが 0 でない動きは、最初の1周だけ 0 番のコマから流れていた。
+            seqIndex = 0;
+            currentFrame = clipsMap.begin()->second.FrameAt(0);
         }
     }
 
@@ -124,7 +156,8 @@ public:
         if (clipsMap.find(clipName) == clipsMap.end()) return;
         // 再生対象のクリップを切り替え、フレームやタイマー、終了フラグを初期状態に戻す。
         currentClip = clipName;
-        currentFrame = clipsMap[clipName].startFrame;
+        seqIndex = 0;
+        currentFrame = clipsMap[clipName].FrameAt(0);
         timer = 0.0f;
         finished = false;
     }
@@ -137,6 +170,25 @@ public:
         auto it = clipsMap.find(currentClip);
         if (it == clipsMap.end()) return; // 再生対象のクリップが見つからない（登録漏れ等）場合は何もしない
         auto& clip = it->second;
+
+        // コマの順番が指定されている動き：流す順に、コマごとの長さで進める
+        if (!clip.frames.empty()) {
+            int n = (int)clip.frames.size();
+            timer += dt;
+            for (int guard = 0; guard < 1000; guard++) {   // 長さ 0 のコマが続いても止まらないよう、回数に上限を付ける
+                float dur = clip.DurationAt(seqIndex);
+                if (dur <= 0.0f || timer < dur) break;
+                timer -= dur;
+                seqIndex++;
+                if (seqIndex >= n) {
+                    if (clip.loop) seqIndex = 0;
+                    else { seqIndex = n - 1; finished = true; currentFrame = clip.frames[seqIndex]; return; }
+                }
+                currentFrame = clip.frames[seqIndex];
+            }
+            return;
+        }
+
         if (clip.fps <= 0.0f) return; // fpsが0以下だと0除算になってしまうため、その場合は進行させない
 
         // 経過時間をタイマーに積算し、1フレーム分の時間（frameTime）を超えた分だけフレームを進める。
@@ -222,6 +274,7 @@ public:
         clipsMap.clear();
         currentClip = "";
         currentFrame = 0;
+        seqIndex = 0;
         timer = 0.0f;
         finished = false;
     }

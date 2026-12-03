@@ -1249,7 +1249,8 @@ public partial class Form1 : Form
     // Feature: サウンド・アセット管理の刷新 — カタログのBGM/SE IDを敵/ギミック/アイテム/現在のステージへ割り当てる。
     // 「サウンド管理」ではBGM/SEそのものを登録するだけだったが、こちらは「どの敵がどのSEを鳴らすか」
     // といった実際の割り当て作業を行うための専用画面を開く。
-    private void btnSoundAssign_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.SoundAssign);
+    // 2026-11-29：登録と割り当ては「音」の1ページにまとめた（右側が割り当て表）。
+    private void btnSoundAssign_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Sounds);
 
     // Feature 2: アニメーションエディタ。敵/ギミック/アイテムのアニメーション（コマ送り設定）を編集する。
     private void btnAnimEditor_Click(object? sender, EventArgs e) => OpenAssetHub(HubPage.Animation);

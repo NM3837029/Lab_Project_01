@@ -18,7 +18,7 @@ namespace Lab_Editor;
 //   左＝プレイヤーと敵の一覧（動きがあるかを添えて表示）、右＝選んだものの編集（AnimationEditorForm を組み込む）。
 //   一覧で選び直すだけで次の編集に移れる。保存していない変更があれば、移る前に確かめる。
 // ======================================================
-public sealed class AnimationHubPage : UserControl
+public sealed class AnimationHubPage : UserControl, IAssetHubPage
 {
     // ゲーム本体がプレイヤーのアニメーションを探すときの名前（DrawPixel.cpp の LoadForAsset("player", ...)）
     public const string PlayerId = "player";
@@ -134,6 +134,12 @@ public sealed class AnimationHubPage : UserControl
         _editorHost.Controls.Add(ed);
         ed.Show();
     }
+
+    // ── 素材パネルとの約束（右の編集画面へ取り次ぐ）──
+    public string? DescribeUse(AssetFile f) => _editor?.DescribeUse(f);
+    public bool UseAsset(AssetFile f) => _editor?.UseAsset(f) ?? false;
+    // 「使われている場所」から来たとき：その持ち主（プレイヤー／敵の ID）を選ぶ
+    public void Reveal(string key) { if (!string.IsNullOrEmpty(key)) Pick(key); }
 
     protected override void Dispose(bool disposing)
     {

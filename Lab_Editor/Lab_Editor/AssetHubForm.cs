@@ -29,9 +29,12 @@ public sealed class AssetHubForm : Form
     {
         public string Title = "";                       // 左の一覧に出す名前
         public string Hint = "";                        // 名前の下に小さく出す説明
+        public string Key = "";                         // ページの名前（AssetHubPages の定数。「使われている場所」から移るときに使う）
         public Func<Control> Create = null!;            // ページの中身を作る（入るたびに呼ぶ）
         public Func<Control, bool> IsDirty = _ => false; // 保存していない変更があるか
         public Func<Control, bool> Save = _ => true;    // 保存する。保存できなかったら false
+        // 素材パネルと話す窓口（ページの中身そのものが IAssetHubPage でないときに、取り出し方を渡す）
+        public Func<Control, IAssetHubPage?> AsPage = v => v as IAssetHubPage;
     }
 
     private readonly List<Section> _sections = new();
@@ -46,31 +49,95 @@ public sealed class AssetHubForm : Form
     private int _current = -1;   // いま表示しているページの番号
     private bool _switching;     // ページを切り替えている最中（一覧の選択イベントの折り返しを無視する）
 
+    // ── 下の素材パネル（どのページでも出ている） ──
+    private readonly AssetBrowserPanel _browser;
+    private readonly Splitter _browserSplit = new() { Dock = DockStyle.Bottom, Height = 5, BackColor = UiTheme.CardBorder, MinExtra = 260, MinSize = 120 };
+    private int _browserHeight;  // 広げているときの高さ（たたんでから広げ直すときに戻す）
+
+    // プロジェクトの素材ファイルの索引（どの絵・音が、どこで使われているか）。保存・取り込みのたびに作り直す。
+    public AssetLibrary Library { get; private set; }
+    // 全ステージで「どのタイル・どの敵が何個置かれているか」。初めて要るときに作る。
+    private StageIndex? _stages;
+    private readonly string _assetsPath;
+    public StageIndex Stages => _stages ??= StageIndex.Build(_assetsPath);
+    // 索引を作り直したとき（ページが「使われている場所」を出し直す合図）
+    public event EventHandler? LibraryRescanned;
+
     // いま表示しているページの番号（閉じたあと、次に開くときに同じページから始めるため）
     public int CurrentIndex => _current;
+    // いま表示しているページ（素材パネルと話す窓口）
+    public IAssetHubPage? CurrentPage => _current >= 0 && _view != null && !_view.IsDisposed ? _sections[_current].AsPage(_view) : null;
 
     // どこかのページで保存したとき（Form1 がアセットを読み直す合図）
     public event EventHandler? AnySaved;
     // このウィンドウを開いている間に、1回でも保存したか
     public bool SavedSomething { get; private set; }
 
-    public AssetHubForm()
+    public AssetHubForm(string projectRoot, string assetsPath)
     {
+        _assetsPath = assetsPath;
         Text = "アセット管理";
         Font = UiTheme.Base;
         BackColor = UiTheme.PanelBack;
         StartPosition = FormStartPosition.CenterParent;
-        // 6つの画面を1つに入れるので、画面に収まる範囲で大きめに開く（左の一覧のぶん、以前の各画面より横に広く要る）
+        // 素材パネルのぶん縦にも広く要るので、画面に収まる範囲で大きめに開く
         var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1600, 900);
-        Size = new Size(Math.Min(1520, (int)(wa.Width * 0.94)), Math.Min(900, (int)(wa.Height * 0.92)));
+        Size = new Size(Math.Min(1600, (int)(wa.Width * 0.95)), Math.Min(1000, (int)(wa.Height * 0.94)));
         MinimumSize = new Size(1080, 680);
         KeyPreview = false;
         _rail.Picked += i => ShowSection(i);
-        // Dock の決まり：Fill を先に、あとから足したものが外側。
-        Controls.Add(_host);
+
+        Library = AssetLibrary.Scan(projectRoot);
+        _browser = new AssetBrowserPanel(projectRoot, Library, () => CurrentPage) { Dock = DockStyle.Bottom };
+        _browserHeight = UiTheme.S(this, 220);
+        _browser.Height = _browserHeight;
+        _browser.NavigateRequested += Navigate;
+        _browser.LibraryChanged += RescanLibrary;
+        _browser.CollapsedChanged += c =>
+        {
+            if (c) { _browserHeight = Math.Max(_browserHeight, _browser.Height); _browser.Height = _browser.HeaderHeight; }
+            else _browser.Height = _browserHeight;
+            _browserSplit.Enabled = !c;
+        };
+        _browserSplit.SplitterMoved += (s, e) => { if (!_browser.Collapsed) _browserHeight = _browser.Height; };
+
+        // 右側（ページ＋素材パネル）。Dock の決まり：Fill を先に、あとから足したものが外側。
+        var work = new Panel { Dock = DockStyle.Fill };
+        work.Controls.Add(_host);
+        work.Controls.Add(_browserSplit);
+        work.Controls.Add(_browser);
+        Controls.Add(work);
         Controls.Add(_rail);
         Controls.Add(_status);
     }
+
+    // 素材の索引を作り直す（保存・取り込み・ごみ箱のあと）。素材パネルとページに知らせる。
+    public void RescanLibrary()
+    {
+        Library = AssetLibrary.Scan(Path.GetDirectoryName(_assetsPath)!);
+        _browser.SetLibrary(Library);
+        LibraryRescanned?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ステージの数え直し（ステージを書き換えたあと）
+    public void InvalidateStages() => _stages = null;
+
+    // 素材パネルで、ある素材を選んで見せる（ページの「素材パネルで表示」から）
+    public void RevealAsset(string rel) => _browser.RevealFile(rel);
+
+    // 「使われている場所」から、関係するページへ移り、その物を選ぶ
+    public void Navigate(AssetUse u)
+    {
+        int i = _sections.FindIndex(s => s.Key == u.Page);
+        if (i < 0) return;
+        ShowSection(i);
+        if (_current != i) return; // 保存の確認で「やめる」を選んだ
+        // ページの中身ができあがってから選ぶ（埋め込みのページは Show の直後にまだ並べ終わっていない）
+        BeginInvoke(() => CurrentPage?.Reveal(u.Key));
+    }
+
+    // 素材パネルの「ダブルクリックで：」の文を、ページの状態（選んでいる物）に合わせて出し直す
+    public void RefreshBrowserHint() => _browser.UpdateHint();
 
     // ページを足す（表示する前に、使う順に全部足しておく）。
     public void AddSection(Section s)
@@ -89,6 +156,8 @@ public sealed class AssetHubForm : Form
         _rail.SetDirty(_current, false);
         ShowStatus($"{what}を保存しました（{DateTime.Now:HH:mm:ss}）");
         AnySaved?.Invoke(this, EventArgs.Empty);
+        // 保存で「使われている場所」が変わるので、素材の索引を作り直す
+        RescanLibrary();
     }
 
     // いまのページを、最後に保存した状態から作り直す（「変更を捨てる」を選んだとき）。
@@ -128,6 +197,7 @@ public sealed class AssetHubForm : Form
             _host.Controls.Add(v);
             if (v is Form f) f.Show(); // 枠なしの子ウィンドウ（TopLevel = false）は Show しないと見えない
             Text = $"アセット管理 — {s.Title}";
+            _browser.UpdateHint();
         }
         finally { _switching = false; }
     }
@@ -177,6 +247,7 @@ public sealed class AssetHubForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        AudioPreview.Stop();
         DisposeView();
         _dirtyTimer.Dispose();
         base.OnFormClosed(e);
@@ -184,6 +255,7 @@ public sealed class AssetHubForm : Form
 
     // ウィンドウ全体のショートカット。
     //   Ctrl+1〜6 … ページを切り替える
+    //   Ctrl+B    … 下の素材パネルをたたむ／広げる
     //   Ctrl+S    … いまのページを保存する（ページの側で Ctrl+S を使っていれば、そちらが先に処理する）
     //   Esc       … 閉じる（保存していない変更があれば確かめる）
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -192,6 +264,7 @@ public sealed class AssetHubForm : Form
         {
             int n = (keyData & Keys.KeyCode) - Keys.D1;
             if (n >= 0 && n < _sections.Count && n < 9) { ShowSection(n); return true; }
+            if ((keyData & Keys.KeyCode) == Keys.B) { _browser.ToggleCollapse(); return true; }
             if ((keyData & Keys.KeyCode) == Keys.S && _view != null && _current >= 0)
             {
                 _sections[_current].Save(_view);
@@ -261,8 +334,8 @@ public sealed class AssetHubForm : Form
                     Color.FromArgb(150, 158, 170), TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
             // 下に、操作の覚え書き
-            TextRenderer.DrawText(g, "Ctrl+1〜" + _items.Count + " で切り替え\nCtrl+S で保存", UiTheme.Small,
-                new Rectangle(UiTheme.S(this, 14), Height - UiTheme.S(this, 48), Width - 20, UiTheme.S(this, 40)), Color.FromArgb(120, 128, 140), TextFormatFlags.Left | TextFormatFlags.WordBreak);
+            TextRenderer.DrawText(g, "Ctrl+1〜" + _items.Count + " で切り替え\nCtrl+S で保存\nCtrl+B で素材パネル", UiTheme.Small,
+                new Rectangle(UiTheme.S(this, 14), Height - UiTheme.S(this, 62), Width - 20, UiTheme.S(this, 56)), Color.FromArgb(120, 128, 140), TextFormatFlags.Left | TextFormatFlags.WordBreak);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)

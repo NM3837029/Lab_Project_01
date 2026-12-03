@@ -92,6 +92,15 @@ public class AnimationClip
     public float fps { get; set; } = 8.0f;
     // trueの場合、endFrameまで再生したらstartFrameへ戻って繰り返す。falseなら最終コマで止まる。
     public bool loop { get; set; } = true;
+
+    // 2026-11-29 追加：コマの順番（流す順に並べたコマ番号）とコマごとの長さ（ミリ秒。0＝fps どおり）。
+    // アニメーションのタイムラインで、コマを並べ替え・削除・複製したり、長さを変えたりしたときだけ書く。
+    // 連番で全部同じ速さのときは null にして JSON に書かない（以前のファイルが1バイトも変わらないように）。
+    // ゲーム側は AnimationController.h の AnimationClip::frames / frameSec。
+    public List<int>? frames { get; set; }
+    public List<int>? frameMs { get; set; }
+    public bool ShouldSerializeframes() => frames != null && frames.Count > 0;
+    public bool ShouldSerializeframeMs() => frameMs != null && frameMs.Count > 0 && ShouldSerializeframes();
 }
 
 // 1体のキャラクター（敵など）が持つアニメーションクリップ一式をまとめたもの。
