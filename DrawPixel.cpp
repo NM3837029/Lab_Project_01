@@ -4885,8 +4885,44 @@ bool CheckPlatformCollision(float& x, float& y, float& vy, int width, int height
     return false;
 }
 
+// ===== 層ごとの地形（2026-12-03）=====
+// タイルの3つの層（Lab_Editor の「遠景」「地形」「近景」＝ステージ JSON の deco_back / map / deco_front）を、
+// 物の層（奥 / 中 / 手前）に対応させる。
+//   ・地形（map）……… これまでどおり、どの層の物にとっても固い（全層共通の床・壁）
+//   ・遠景（deco_back）… 奥の層の物にとってだけ固い（当たり判定ありのタイルのとき）
+//   ・近景（deco_front）… 手前の層の物にとってだけ固い
+// 以前は遠景・近景はただの飾りで、どの層の物も素通りしたため、「奥の層だけにある足場」「手前の層だけにある壁」を
+// タイルで作れなかった（物の層を切り替えても、地形の当たりは何も変わらなかった）。
+// 中の層の物（ほとんどの物の既定）は今までどおり地形タイルとだけ当たるので、遠景・近景を飾りに使っている
+// ステージの見え方・遊び方は変わらない。
+// タイルの絵の置き場は、ステージの読み込みとは別に現在のステージを見るため、WinMain で stages と currentStageIdx を指してもらう。
+static const std::vector<StageData>* g_layerStages = nullptr;
+static const int* g_layerStageIdx = nullptr;
+
+// 物の層に対応する飾りのタイル（奥＝遠景、手前＝近景）。中の層、またはステージが無ければ nullptr。
+static const std::vector<std::vector<int>>* LayerDecoMap(int objLayer) {
+    if (g_layerStages == nullptr || g_layerStageIdx == nullptr) return nullptr;
+    const int idx = *g_layerStageIdx;
+    if (idx < 0 || idx >= (int)g_layerStages->size()) return nullptr;
+    const StageData& st = (*g_layerStages)[idx];
+    if (objLayer == LAYER_BACK) return &st.decoMapBack;
+    if (objLayer == LAYER_FRONT) return &st.decoMapFront;
+    return nullptr;
+}
+
+// (tx, ty) のマスが、層 objLayer の物にとって「遠景／近景の固いタイル」か。地形タイル（map）はここでは見ない（呼ぶ側が見る）。
+bool LayerDecoSolid(int tx, int ty, int objLayer, const std::vector<TileDefinition>& tileDefs) {
+    const auto* m = LayerDecoMap(objLayer);
+    if (m == nullptr || ty < 0 || ty >= (int)m->size()) return false;
+    const auto& row = (*m)[ty];
+    if (tx < 0 || tx >= (int)row.size()) return false;
+    const int tid = row[tx];
+    return tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable;
+}
+
 // X方向のタイルマップ衝突判定と補正
-void CheckGridCollisionX(float& x, float y, int width, float scale, int height, const std::vector<std::vector<int>>& map, const std::vector<TileDefinition>& tileDefs, float vx) {
+// objLayer … 動いている物の層。奥なら遠景、手前なら近景の固いタイルにもぶつかる（上の「層ごとの地形」を参照）
+void CheckGridCollisionX(float& x, float y, int width, float scale, int height, const std::vector<std::vector<int>>& map, const std::vector<TileDefinition>& tileDefs, float vx, int objLayer = 0) {
     if (vx == 0.0f) return;
     
     float objW = (float)width * scale;
@@ -4909,7 +4945,7 @@ void CheckGridCollisionX(float& x, float y, int width, float scale, int height, 
                 if (ty < 0 || ty >= mapH) continue;
                 if (startX >= 0 && startX < mapW) {
                     int tid = map[ty][startX];
-                    if (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) {
+                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(startX, ty, objLayer, tileDefs)) {
                         x = cellRightX;
                         break;
                     }
@@ -4927,7 +4963,7 @@ void CheckGridCollisionX(float& x, float y, int width, float scale, int height, 
                 if (ty < 0 || ty >= mapH) continue;
                 if (endX >= 0 && endX < mapW) {
                     int tid = map[ty][endX];
-                    if (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) {
+                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(endX, ty, objLayer, tileDefs)) {
                         x = cellLeftX - objW;
                         break;
                     }
@@ -4938,7 +4974,8 @@ void CheckGridCollisionX(float& x, float y, int width, float scale, int height, 
 }
 
 // Y方向のタイルマップ衝突判定と補正
-bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, int height, const std::vector<std::vector<int>>& map, const std::vector<TileDefinition>& tileDefs) {
+// objLayer … 動いている物の層（CheckGridCollisionX と同じ）
+bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, int height, const std::vector<std::vector<int>>& map, const std::vector<TileDefinition>& tileDefs, int objLayer = 0) {
     float objW = (float)width * scale;
     float objH = (float)height * scale;
     
@@ -4961,7 +4998,7 @@ bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, i
                 if (tx < 0 || tx >= mapW) continue;
                 if (footY >= 0 && footY < mapH) {
                     int tid = map[footY][tx];
-                    if (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) {
+                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, footY, objLayer, tileDefs)) {
                         y = cellTopY - objH;
                         vy = 0.0f;
                         isGrounded = true;
@@ -4981,7 +5018,7 @@ bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, i
                 if (tx < 0 || tx >= mapW) continue;
                 if (headY >= 0 && headY < mapH) {
                     int tid = map[headY][tx];
-                    if (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) {
+                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, headY, objLayer, tileDefs)) {
                         y = cellBottomY;
                         vy = 0.0f;
                         break;
@@ -5150,12 +5187,12 @@ bool UpdatePhysicsCollisions(float& x, float& y, float dx, float dy, float& vy, 
                              const std::vector<Gimmick>& gimmicks, int objLayer = 0) {
     // 先にX方向へ移動させてから、タイル・ギミック両方の左右衝突を判定して座標を補正する
     x += dx;
-    CheckGridCollisionX(x, y, width, scale, height, map, tileDefs, dx);
+    CheckGridCollisionX(x, y, width, scale, height, map, tileDefs, dx, objLayer);
     CheckGimmickCollisionX(x, y, width, scale, height, dx, gimmicks, objLayer);
 
     // 続いてY方向へ移動させてから、タイル・ギミック両方の上下衝突を判定して座標を補正する
     y += dy;
-    bool gridGrounded = CheckGridCollisionY(x, y, vy, width, scale, height, map, tileDefs);
+    bool gridGrounded = CheckGridCollisionY(x, y, vy, width, scale, height, map, tileDefs, objLayer);
     bool gimGrounded = CheckGimmickCollisionY(x, y, width, scale, height, vy, gimmicks, objLayer);
 
     return gridGrounded || gimGrounded;
@@ -6191,6 +6228,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
     // 今プレイしているステージの添字。大きさ変更の地形判定（SolidOverlapArea）が読むので、共通入口より前に置く。
     int currentStageIdx = 0;
+    // 層ごとの地形の判定（LayerDecoSolid）が、いまのステージの遠景・近景を見られるようにする
+    g_layerStages = &stages; g_layerStageIdx = &currentStageIdx;
 
     // ===== 編集操作の共通入口 =====
     //
@@ -6531,8 +6570,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
     // 長方形(x,y,w,h)が、地形（衝突するタイル・実体化した足場系ギミック）と重なっている面積。
     // self … 判定から除く自分自身（ギミックの大きさを変えるとき、自分の箱と重なって見えないように）
-    auto SolidOverlapArea = [&](float x, float y, float w, float h, const Gimmick* self) -> float {
+    // layer … 調べる物の層（遠景・近景のタイルが固いかどうかが層で変わる）。ギミックを渡したときは、その層を使う
+    auto SolidOverlapArea = [&](float x, float y, float w, float h, const Gimmick* self, int layer = 0) -> float {
         if (w <= 0.0f || h <= 0.0f) return 0.0f;
+        const int lay = self ? self->layer : layer;
         float area = 0.0f;
         if (currentStageIdx >= 0 && currentStageIdx < (int)stages.size()) {
             const auto& mp = stages[currentStageIdx].map;
@@ -6546,7 +6587,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     for (int tx = tx0; tx <= tx1; tx++) {
                         if (tx < 0 || tx >= mapW) continue;
                         int tid = mp[ty][tx];
-                        if (tid < 0 || tid >= (int)tileDefs.size() || !tileDefs[tid].isCollidable) continue;
+                        if (!((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, ty, lay, tileDefs))) continue;
                         float ox = fminf(x + w, (float)((tx + 1) * TILE_SIZE)) - fmaxf(x, (float)(tx * TILE_SIZE));
                         float oy = fminf(y + h, (float)((ty + 1) * TILE_SIZE)) - fmaxf(y, (float)(ty * TILE_SIZE));
                         if (ox > 0.0f && oy > 0.0f) area += ox * oy;
@@ -6575,20 +6616,20 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
     // 拡大で新しく地形へ食い込むなら、食い込まない最大の倍率まで二分探索で戻す。
     //   baseW/baseH … 倍率1のときの当たり判定の寸法
     auto FitAnchoredScale = [&](float x, float y, float baseW, float baseH, float oldScale, float wantScale,
-                                float& outX, float& outY) -> float {
+                                float& outX, float& outY, int layer = 0) -> float {
         float cx = x + baseW * oldScale * 0.5f;   // 足元の中心X（伸び縮みしても動かない）
         float bottom = y + baseH * oldScale;      // 足元のY（同上）
         auto place = [&](float s, float& px, float& py) { px = cx - baseW * s * 0.5f; py = bottom - baseH * s; };
         float px, py;
         place(wantScale, px, py);
         if (wantScale > oldScale) {
-            float cur = SolidOverlapArea(x, y, baseW * oldScale, baseH * oldScale, nullptr);
-            if (SolidOverlapArea(px, py, baseW * wantScale, baseH * wantScale, nullptr) > cur + TERRAIN_FIT_EPS) {
+            float cur = SolidOverlapArea(x, y, baseW * oldScale, baseH * oldScale, nullptr, layer);
+            if (SolidOverlapArea(px, py, baseW * wantScale, baseH * wantScale, nullptr, layer) > cur + TERRAIN_FIT_EPS) {
                 float lo = oldScale, hi = wantScale;
                 for (int i = 0; i < 12; i++) {
                     float mid = (lo + hi) * 0.5f, mx, my;
                     place(mid, mx, my);
-                    if (SolidOverlapArea(mx, my, baseW * mid, baseH * mid, nullptr) > cur + TERRAIN_FIT_EPS) hi = mid; else lo = mid;
+                    if (SolidOverlapArea(mx, my, baseW * mid, baseH * mid, nullptr, layer) > cur + TERRAIN_FIT_EPS) hi = mid; else lo = mid;
                 }
                 wantScale = lo;
                 place(wantScale, px, py);
@@ -6602,7 +6643,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
     // 履歴の位置は「その時点の左上」なので、今回ずれた量(dx,dy)を全部に足せば、どの時点でも足元が保たれる。
     auto RescaleEnemy = [&](Enemy& e, float want) {
         float ox, oy;
-        float got = FitAnchoredScale(e.x, e.y, (float)e.hitboxWidth, (float)e.hitboxHeight, e.scale, want, ox, oy);
+        float got = FitAnchoredScale(e.x, e.y, (float)e.hitboxWidth, (float)e.hitboxHeight, e.scale, want, ox, oy, e.layer);
         float dx = ox - e.x, dy = oy - e.y;
         e.x = ox; e.y = oy; e.scale = got;
         for (auto& h : e.history) { h.x += dx; h.y += dy; h.scale = got; } // 編集後の大きさは巻き戻しても維持する
@@ -6612,7 +6653,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         if (currentPlayerLocks.noScale || !g_stageObjectOps.scale) return; // このステージでは、自分を拡大縮小できない（自分へのロック、またはステージで「大きさ」が禁止）
         if (want > 3.0f) want = 3.0f;           // 自分の倍率の上限（巨大化で、穴や壁をまたいでしまわないように）
         float ox, oy;
-        float got = FitAnchoredScale(p.x, p.y, (float)p.width, (float)p.height, p.scale, want, ox, oy);
+        float got = FitAnchoredScale(p.x, p.y, (float)p.width, (float)p.height, p.scale, want, ox, oy, p.layer);
         float dx = ox - p.x, dy = oy - p.y;
         p.x = ox; p.y = oy; p.scale = got;
         for (auto& h : p.history) { h.x += dx; h.y += dy; }
@@ -10637,7 +10678,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             for (int cc = c0; cc <= c1; cc++) {
                                 if (cc < 0 || cc >= (int)mpP[rr].size()) continue;
                                 int tid = mpP[rr][cc];
-                                if (tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) return true;
+                                if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, player.layer, tileDefs)) return true;
                             }
                         }
                         for (const auto& gS : gimmicks) {
@@ -10744,7 +10785,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                             for (int c = colL; c <= colR; ++c) {
                                                 if (c < 0 || c >= mapW) continue;
                                                 int tid = liftMap[r][c];
-                                                if (tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) { hit = true; break; }
+                                                if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(c, r, gim.layer, tileDefs)) { hit = true; break; }
                                             }
                                             if (hit) {
                                                 float floorTopY = (float)(r * TILE_SIZE) - liftH;
@@ -11021,7 +11062,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(py / TILE_SIZE);
                                 if (mpP.empty() || tRow < 0 || tRow >= (int)mpP.size() || tCol < 0 || tCol >= (int)mpP[0].size()) return false;
                                 int tid = mpP[tRow][tCol];
-                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                             };
                             float bodyW = (float)enemy.hitboxWidth * enemy.scale;
                             float bodyH = (float)enemy.hitboxHeight * enemy.scale;
@@ -11120,7 +11161,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 float testVY = 1.0f;
                                 bool tileGround = CheckGridCollisionY(enemy.x, testY, testVY,
                                     enemy.hitboxWidth, enemy.scale, enemy.hitboxHeight,
-                                    stages[currentStageIdx].map, tileDefs);
+                                    stages[currentStageIdx].map, tileDefs, enemy.layer);
                                 bool platGround = CheckPlatformCollision(enemy.x, testY, testVY,
                                     enemy.hitboxWidth, enemy.hitboxHeight, enemy.scale, platforms, gimmicks, nullptr, enemy.layer);
                                 isGrounded = (tileGround || platGround) && (std::abs(enemy.vy) < 1.0f);
@@ -11402,7 +11443,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool groundAhead = false;
                                 if (!mpW.empty() && tRowW >= 0 && tRowW < (int)mpW.size() && tColW >= 0 && tColW < (int)mpW[0].size()) {
                                     int tid = mpW[tRowW][tColW];
-                                    groundAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                    groundAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColW, tRowW, enemy.layer, tileDefs);
                                 }
                                 // 縮小されている、または暗くて足元が見えないときは崖で止まらず落ちる
                                 if (!groundAhead && !er.shrunk && g_screenFx.brightness >= 0.6f) enemy.vx = 0.0f;
@@ -11441,7 +11482,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool wallAhead = false;
                                 if (!mpC.empty() && tRowC >= 0 && tRowC < (int)mpC.size() && tColC >= 0 && tColC < (int)mpC[0].size()) {
                                     int tid = mpC[tRowC][tColC];
-                                    wallAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                    wallAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColC, tRowC, enemy.layer, tileDefs);
                                 }
                                 // 拡大されて重くなった個体は壁を越えられない（段差で足止めできる）
                                 if (wallAhead && std::abs(enemy.vy) < 1.0f && !er.enlarged) {
@@ -11673,7 +11714,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         float probeVY = 1.0f;
                                         bool tileGround = CheckGridCollisionY(probeX, probeY, probeVY,
                                             enemy.hitboxWidth, enemy.scale, enemy.hitboxHeight,
-                                            stages[currentStageIdx].map, tileDefs);
+                                            stages[currentStageIdx].map, tileDefs, enemy.layer);
                                         bool platGround = CheckPlatformCollision(probeX, probeY, probeVY,
                                             enemy.hitboxWidth, enemy.hitboxHeight, enemy.scale, platforms, gimmicks, nullptr, enemy.layer);
                                         landedOnGround = (tileGround || platGround);
@@ -11691,7 +11732,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         if (!mpFa.empty() && tRowFa >= 0 && tRowFa < (int)mpFa.size() &&
                                             tColFa >= 0 && tColFa < (int)mpFa[0].size()) {
                                             int tidFa = mpFa[tRowFa][tColFa];
-                                            if (tidFa >= 0 && tidFa < (int)tileDefs.size() && tileDefs[tidFa].isCollidable) {
+                                            if ((tidFa >= 0 && tidFa < (int)tileDefs.size() && tileDefs[tidFa].isCollidable) || LayerDecoSolid(tColFa, tRowFa, enemy.layer, tileDefs)) {
                                                 landedOnGround = true;
                                             }
                                         }
@@ -12174,7 +12215,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool destSolid = false;
                                 if (!mpTp.empty() && tRowTp >= 0 && tRowTp < (int)mpTp.size() && tColTp >= 0 && tColTp < (int)mpTp[0].size()) {
                                     int tid = mpTp[tRowTp][tColTp];
-                                    destSolid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                    destSolid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColTp, tRowTp, enemy.layer, tileDefs);
                                 }
                                 if (!destSolid) {
                                     enemy.x = destX;
@@ -12763,7 +12804,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 // 関数が座標を参照渡しで書き換えるので、本体の値を汚さないようコピーを渡す
                                 float gtX = enemy.x, gtY = enemy.y + 2.0f, gtVY = 1.0f;
                                 bool tileGround = CheckGridCollisionY(gtX, gtY, gtVY, enemy.hitboxWidth, enemy.scale, enemy.hitboxHeight,
-                                    stages[currentStageIdx].map, tileDefs);
+                                    stages[currentStageIdx].map, tileDefs, enemy.layer);
                                 float gpX = enemy.x, gpY = enemy.y + 2.0f, gpVY = 1.0f;
                                 bool platGround = CheckPlatformCollision(gpX, gpY, gpVY, enemy.hitboxWidth, enemy.hitboxHeight, enemy.scale, platforms, gimmicks, nullptr, enemy.layer);
                                 groundedM = (tileGround || platGround) && (std::abs(enemy.vy) < 1.0f);
@@ -12847,7 +12888,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         bool solid = false;
                                         if (!mpM.empty() && tRow >= 0 && tRow < (int)mpM.size() && tCol >= 0 && tCol < (int)mpM[0].size()) {
                                             int tid = mpM[tRow][tCol];
-                                            solid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                            solid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                                         }
                                         if (!solid) { enemy.x = destX; enemy.y = destY; }
                                         if (edef) SoundManager::Get().PlaySe(edef->seAttack);
@@ -12961,7 +13002,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(py / TILE_SIZE);
                                 if (mpPc.empty() || tRow < 0 || tRow >= (int)mpPc.size() || tCol < 0 || tCol >= (int)mpPc[0].size()) return false;
                                 int tid = mpPc[tRow][tCol];
-                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                             };
                             float bodyWpc = (float)enemy.hitboxWidth * enemy.scale;
                             float bodyHpc = (float)enemy.hitboxHeight * enemy.scale;
@@ -13018,7 +13059,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                     float probeVYpc = 1.0f;
                                     bool tileG = CheckGridCollisionY(probeXpc, probeYpc, probeVYpc,
                                         enemy.hitboxWidth, enemy.scale, enemy.hitboxHeight,
-                                        stages[currentStageIdx].map, tileDefs);
+                                        stages[currentStageIdx].map, tileDefs, enemy.layer);
                                     bool platG = CheckPlatformCollision(probeXpc, probeYpc, probeVYpc,
                                         enemy.hitboxWidth, enemy.hitboxHeight, enemy.scale, platforms, gimmicks, nullptr, enemy.layer);
                                     landedPc = (tileG || platG);
@@ -13059,7 +13100,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 float testVY = 1.0f;
                                 bool tileGround = CheckGridCollisionY(enemy.x, testY, testVY,
                                     enemy.hitboxWidth, enemy.scale, enemy.hitboxHeight,
-                                    stages[currentStageIdx].map, tileDefs);
+                                    stages[currentStageIdx].map, tileDefs, enemy.layer);
                                 bool platGround = CheckPlatformCollision(enemy.x, testY, testVY,
                                     enemy.hitboxWidth, enemy.hitboxHeight, enemy.scale, platforms, gimmicks, nullptr, enemy.layer);
                                 actor.isGrounded = (tileGround || platGround) && (std::abs(enemy.vy) < 1.0f);
@@ -13072,7 +13113,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(footY / TILE_SIZE);
                                 if (!mpS.empty() && tRow >= 0 && tRow < (int)mpS.size() && tCol >= 0 && tCol < (int)mpS[0].size()) {
                                     int tid = mpS[tRow][tCol];
-                                    return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable);
+                                    return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                                 }
                                 return false;
                             };
@@ -13175,7 +13216,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                     for (int cc = c0; cc <= c1; cc++) {
                                         if (cc < 0 || cc >= (int)mpW[rr].size()) continue;
                                         int tid = mpW[rr][cc];
-                                        if (tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) return true;
+                                        if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, enemy.layer, tileDefs)) return true;
                                     }
                                 }
                                 // 一方通行の壁：いまの進行方向が、通れる向きの逆なら、壁として跳ね返る（通れる向きなら素通り）
@@ -13745,6 +13786,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         TryBreakTile(ty, tx, BREAK_BULLET, bullets[i].scale);
                                     }
                                     bullets[i].isActive = false; // 壁に衝突して消滅
+                                }
+                                // 奥（手前）の層の弾は、遠景（近景）のタイルにも当たって消える。遠景・近景のタイルは壊れない
+                                else if (LayerDecoSolid(tx, ty, bullets[i].layer, tileDefs)) {
+                                    bullets[i].isActive = false;
                                 }
                             }
 
@@ -15507,7 +15552,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 #undef DrawRotaGraph3
 
         // 共通レイヤー描画ラムダ
-        auto DrawLayer = [&](const std::vector<std::vector<int>>& mapToDraw) {
+        // tileLayer … このタイルの層（遠景＝奥、近景＝手前）。当たり判定のあるタイルは、その層の物にとってだけ固い
+        // （LayerDecoSolid）ので、プレイヤーが別の層にいる間は半透明で描き、「いまは通り抜ける」ことが見て分かるようにする。
+        // プレイヤーがその層へ移ると、普通の濃さで描く。当たり判定の無い飾りのタイルは、いつも普通に描く。
+        auto DrawLayer = [&](const std::vector<std::vector<int>>& mapToDraw, int tileLayer) {
             int mapRowCount = (int)mapToDraw.size();
             int mapColCount = mapRowCount > 0 ? (int)mapToDraw[0].size() : 0;
             for (int ty = 0; ty < mapRowCount; ty++) {
@@ -15518,17 +15566,20 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     int drawX = tx * TILE_SIZE - (int)cameraX;
                     int drawY = ty * TILE_SIZE - (int)cameraY;
                     if (drawX >= -TILE_SIZE && drawX < canvasW && drawY >= -TILE_SIZE && drawY < canvasH) {
+                        const bool otherLayer = tileDefs[tid].isCollidable && player.layer != tileLayer;
+                        if (otherLayer) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 110);
                         // Feature: タイル表示範囲調整機能 — タイルセット画像から指定範囲(srcX/Y/W/H)だけを切り出して描画する
                         DrawRectExtendGraph(drawX, drawY, drawX + TILE_SIZE, drawY + TILE_SIZE,
                             tileDefs[tid].srcX, tileDefs[tid].srcY, tileDefs[tid].srcW, tileDefs[tid].srcH,
                             tileDefs[tid].handle, TRUE);
+                        if (otherLayer) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
                     }
                 }
             }
         };
 
         // Feature 1: 装飾レイヤー (背面) の描画
-        DrawLayer(stages[currentStageIdx].decoMapBack);
+        DrawLayer(stages[currentStageIdx].decoMapBack, LAYER_BACK);
 
         // タイルマップの描画（可変サイズ対応）
         const auto& currentMap = stages[currentStageIdx].map;
@@ -15566,7 +15617,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         }
 
         // Feature 1: 装飾レイヤー (前面) の描画
-        DrawLayer(stages[currentStageIdx].decoMapFront);
+        DrawLayer(stages[currentStageIdx].decoMapFront, LAYER_FRONT);
 
         // 範囲サイズ調整の敵：着地して残っている範囲（拡大は暖色、縮小は寒色）と、飛んでいる投げた物
         for (const auto& z : sizeZones) {
