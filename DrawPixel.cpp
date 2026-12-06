@@ -4637,6 +4637,8 @@ struct LayerGhostScope {
 // 作業用の画面は専用（g_ghostScr）なので、外側で GimLookScope（見た目の編集・層の半透明）が動いていても壊さない。
 // active=false のときは何もしない（そのまま普通に描く）。
 static int g_ghostScr = -1, g_ghostW = 0, g_ghostH = 0;
+// 遠景の当たり判定のあるタイルを、かすませる前に描いておく作業用の画面（DrawBackDeco が使う）
+static int g_backTileScr = -1, g_backTileW = 0, g_backTileH = 0;
 struct TranslucentScope {
     bool on = false;
     int prev = -1;
@@ -15551,35 +15553,106 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 #undef DrawExtendGraph
 #undef DrawRotaGraph3
 
-        // 共通レイヤー描画ラムダ
-        // tileLayer … このタイルの層（遠景＝奥、近景＝手前）。当たり判定のあるタイルは、その層の物にとってだけ固い
-        // （LayerDecoSolid）ので、プレイヤーが別の層にいる間は半透明で描き、「いまは通り抜ける」ことが見て分かるようにする。
-        // プレイヤーがその層へ移ると、普通の濃さで描く。当たり判定の無い飾りのタイルは、いつも普通に描く。
-        auto DrawLayer = [&](const std::vector<std::vector<int>>& mapToDraw, int tileLayer) {
-            int mapRowCount = (int)mapToDraw.size();
-            int mapColCount = mapRowCount > 0 ? (int)mapToDraw[0].size() : 0;
-            for (int ty = 0; ty < mapRowCount; ty++) {
-                for (int tx = 0; tx < mapColCount; tx++) {
-                    int tid = mapToDraw[ty][tx];
+        // ===== 遠景・近景のタイルの見え方（2026-12-03、案A「空気遠近法」）=====
+        // 以前は、別の層にいるときの遠景・近景のタイルをどちらも同じ薄さ（α110）で描いており、見分けがつかなかった。
+        // また近景は、プレイヤー・敵より先に描いていたので、プレイヤーの手前に見えなかった。いまは次のように描く：
+        //   遠景 … 遠くの物ほど空気でかすむ見え方。彩度を落とし、少し暗く青みを掛ける。
+        //           プレイヤーが奥の層にいる間は、かすみを弱く（乗れる足場なので、形をはっきり見せる。地形とは見分けがつく程度に残す）。
+        //           ほかの層にいる間は、強くかすませ、少し透かす（明るい背景なら空の色に溶けて、さらに遠くに見える）。
+        //   近景 … プレイヤー・敵・ギミックより後（手前）に描く。
+        //           プレイヤーが手前の層にいる間は本来の色で、右下へ落ちる影を付ける（乗れる足場であることと、手前にあることが分かる）。
+        //           ほかの層にいる間は、暗い半透明の影絵にする（後ろにいるプレイヤーが透けて見え、隠さない）。
+        //   当たり判定の無い飾りのタイルは、層に関係なく、遠景はうっすらかすませ、近景はそのまま描く。
+        //   地形タイルは、どの層の物にとっても床・壁なので、いつも本来の色で描く。
+        // 見本と決めた経緯は、比較ページ「遠景と近景の見え方」（案A）。
+        // 効果は、明るさと色味の掛け算（SetDrawBright）・彩度（GraphFilter の HSB）・半透明だけで、処理は軽い。
+
+        // 画面に入っている飾りの層のタイルを1つずつ、fn(タイル番号, 画面のx, 画面のy) へ渡す
+        auto ForEachDecoTile = [&](const std::vector<std::vector<int>>& m, auto&& fn) {
+            int rows = (int)m.size();
+            int cols = rows > 0 ? (int)m[0].size() : 0;
+            for (int ty = 0; ty < rows; ty++) {
+                for (int tx = 0; tx < cols; tx++) {
+                    int tid = m[ty][tx];
                     if (tid <= 0 || tid >= (int)tileDefs.size()) continue;
                     if (tileDefs[tid].handle < 0) continue;
                     int drawX = tx * TILE_SIZE - (int)cameraX;
                     int drawY = ty * TILE_SIZE - (int)cameraY;
-                    if (drawX >= -TILE_SIZE && drawX < canvasW && drawY >= -TILE_SIZE && drawY < canvasH) {
-                        const bool otherLayer = tileDefs[tid].isCollidable && player.layer != tileLayer;
-                        if (otherLayer) SetDrawBlendMode(DX_BLENDMODE_ALPHA, 110);
-                        // Feature: タイル表示範囲調整機能 — タイルセット画像から指定範囲(srcX/Y/W/H)だけを切り出して描画する
-                        DrawRectExtendGraph(drawX, drawY, drawX + TILE_SIZE, drawY + TILE_SIZE,
-                            tileDefs[tid].srcX, tileDefs[tid].srcY, tileDefs[tid].srcW, tileDefs[tid].srcH,
-                            tileDefs[tid].handle, TRUE);
-                        if (otherLayer) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-                    }
+                    if (drawX >= -TILE_SIZE && drawX < canvasW && drawY >= -TILE_SIZE && drawY < canvasH) fn(tid, drawX, drawY);
                 }
             }
         };
+        // タイル1マスを描く（タイルセット画像から指定範囲 srcX/Y/W/H だけを切り出す）
+        auto DrawDecoTileAt = [&](int tid, int x, int y) {
+            DrawRectExtendGraph(x, y, x + TILE_SIZE, y + TILE_SIZE,
+                tileDefs[tid].srcX, tileDefs[tid].srcY, tileDefs[tid].srcW, tileDefs[tid].srcH, tileDefs[tid].handle, TRUE);
+        };
 
-        // Feature 1: 装飾レイヤー (背面) の描画
-        DrawLayer(stages[currentStageIdx].decoMapBack, LAYER_BACK);
+        // 遠景：かすませて描く
+        auto DrawBackDeco = [&]() {
+            const auto& m = stages[currentStageIdx].decoMapBack;
+            const bool here = (player.layer == LAYER_BACK);
+            // 飾りのタイル：うっすら寒色を掛けるだけ（そのまま描く）
+            SetDrawBright(230, 235, 250);
+            ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
+            SetDrawBright(255, 255, 255);
+            // 当たり判定のあるタイル：作業用の画面へ普通に描き、彩度を落としてから、色味と濃さを掛けて重ねる
+            bool any = false;
+            ForEachDecoTile(m, [&](int tid, int, int) { if (tileDefs[tid].isCollidable) any = true; });
+            if (!any) return;
+            const int sat = here ? -64 : -166;                 // 彩度を落とす量（-255 で白黒）
+            const int br = here ? 235 : 168, bg = here ? 240 : 179, bb = here ? 255 : 204; // 色味（青みを残して暗く）
+            const int alpha = here ? 255 : 204;                // ほかの層にいる間は、少し透かす
+            int prev = GetDrawScreen();
+            int w = 0, h = 0;
+            GetDrawScreenSize(&w, &h);
+            if (g_backTileScr < 0 || w != g_backTileW || h != g_backTileH) {
+                if (g_backTileScr >= 0) DeleteGraph(g_backTileScr);
+                g_backTileScr = MakeScreen(w, h, TRUE);
+                g_backTileW = w; g_backTileH = h;
+            }
+            if (g_backTileScr < 0) {
+                // 作業用の画面が作れないときは、彩度は落とさず、色味と濃さだけで描く（ゲームは止めない）
+                SetDrawBright(br, bg, bb); SetDrawBlendMode(DX_BLENDMODE_ALPHA, alpha);
+                ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
+                SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255);
+                return;
+            }
+            SetDrawScreen(g_backTileScr);
+            ClearDrawScreen();
+            ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
+            SetDrawScreen(prev);
+            GraphFilter(g_backTileScr, DX_GRAPH_FILTER_HSB, 0, 0, sat, 0);
+            // 作業用の画面の中身は「色に濃さを掛け済み」の形なので、PMA で重ねる（GimLookScope と同じ）
+            SetDrawBright(br, bg, bb);
+            SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, alpha);
+            DrawGraph(0, 0, g_backTileScr, TRUE);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+            SetDrawBright(255, 255, 255);
+        };
+
+        // 近景：プレイヤーの手前の層にいる間は影つきで、ほかの層にいる間は影絵で描く（プレイヤー・敵の描画のあとで呼ぶ）
+        auto DrawFrontDeco = [&]() {
+            const auto& m = stages[currentStageIdx].decoMapFront;
+            const bool here = (player.layer == LAYER_FRONT);
+            if (here) {
+                // 奥へ落ちる影：同じ形を右下へずらし、ほぼ黒・濃さ 115/255 で先に描く
+                SetDrawBright(8, 10, 16);
+                SetDrawBlendMode(DX_BLENDMODE_ALPHA, 115);
+                ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x + 6, y + 6); });
+                SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                SetDrawBright(255, 255, 255);
+            }
+            ForEachDecoTile(m, [&](int tid, int x, int y) {
+                const bool shade = tileDefs[tid].isCollidable && !here;
+                if (shade) { SetDrawBright(41, 43, 56); SetDrawBlendMode(DX_BLENDMODE_ALPHA, 158); } // 暗い影絵、濃さ 158/255
+                DrawDecoTileAt(tid, x, y);
+                if (shade) { SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255); }
+            });
+        };
+
+        // 遠景の描画（地形より奥）
+        DrawBackDeco();
 
         // タイルマップの描画（可変サイズ対応）
         const auto& currentMap = stages[currentStageIdx].map;
@@ -15616,8 +15689,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             }
         }
 
-        // Feature 1: 装飾レイヤー (前面) の描画
-        DrawLayer(stages[currentStageIdx].decoMapFront, LAYER_FRONT);
+        // 近景（前面）は、プレイヤー・敵より手前に見えるよう、プレイヤーを描いたあとで描く（DrawFrontDeco の呼び出しを参照）
 
         // 範囲サイズ調整の敵：着地して残っている範囲（拡大は暖色、縮小は寒色）と、飛んでいる投げた物
         for (const auto& z : sizeZones) {
@@ -15831,6 +15903,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             else DrawRotaGraph(cx, drawCy, playerFit * player.scale, player.angle, player.handle, TRUE);
         }
         if (playerHurtFlash) { SetDrawBright(255, 255, 255); SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); }
+
+        // 近景（前面）のタイル：プレイヤー・敵・ギミックより手前に描く。
+        // プレイヤーの頭の上の文字（層・HP）や、選択枠・つまみは、このあとに描くので、近景に隠れない。
+        DrawFrontDeco();
         
         if (isDebugDrawMode) {
             DrawBox((int)(player.x - cameraX), (int)(player.y - cameraY), (int)(player.x + player.width * player.scale - cameraX), (int)(player.y + player.height * player.scale - cameraY), GetColor(0, 255, 0), FALSE);
