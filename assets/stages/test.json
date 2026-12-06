@@ -3763,6 +3763,16 @@
       "id": "enemy_aruku",
       "x": 576.0,
       "y": 320.0
+    },
+    {
+      "id": "enemy_teleport",
+      "x": 512.0,
+      "y": 320.0
+    },
+    {
+      "id": "enemy_yurei",
+      "x": 480.0,
+      "y": 288.0
     }
   ],
   "gimmicks": [],
