@@ -3,7 +3,7 @@
     "id": "gimmick_checkpoint",
     "name": "チェックポイント",
     "type_enum": 25,
-    "sprite": "img/チェックポイント.png",
+    "sprite": "img/中間地点取得前.png",
     "seActivate": "se_item_power",
     "hitboxOffsetX": 0,
     "hitboxOffsetY": 0,
