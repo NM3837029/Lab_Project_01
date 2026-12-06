@@ -395,6 +395,7 @@ public class StageData
                         Y = i["y"]?.Value<float>() ?? 0,
                         Scale = i["scale"]?.Value<float>() ?? 1.0f,
                         Angle = i["angle"]?.Value<float>() ?? 0f,
+                        Layer = ReadLayer(i), // 置いた層（省略＝中）
                         EditLocks = PlacedEditLocks.ReadFrom(i)
                     });
 
@@ -541,6 +542,7 @@ public class StageData
             var ij = new JObject { ["id"] = i.Id, ["x"] = i.X, ["y"] = i.Y };
             if (i.Scale != 1.0f) ij["scale"] = i.Scale;
             if (i.Angle != 0f) ij["angle"] = i.Angle;
+            if (i.Layer != ObjectLayer.中) ij["layer"] = (int)i.Layer; // 中（既定）は書かない
             i.EditLocks.WriteTo(ij);
             ia2.Add(ij);
         }
@@ -1091,6 +1093,14 @@ public class PlacedItem
     public float Scale { get; set; } = 1.0f;
     [System.ComponentModel.DisplayName("角度(rad)")]
     public float Angle { get; set; } = 0f;
+
+    // 置いた層（奥 / 中 / 手前）。敵・ギミックと同じ意味（PlacedEnemy.Layer 参照）。
+    // ゲームでは、同じ層にいるプレイヤーだけが取れる（違う層からは触れても取れない）。
+    // 以前のアイテムは層を持たず、どの層からでも取れた。"layer" の無い既存ステージのアイテムは全部「中」になる。
+    // 中（0）のときはステージJSONへ書き出さないので、既存ステージの差分は増えない。
+    [System.ComponentModel.DisplayName("レイヤー")]
+    [System.ComponentModel.Description("同じ層にいるプレイヤーだけが取れます。違う層からは触れても取れません。")]
+    public ObjectLayer Layer { get; set; } = ObjectLayer.中;
 
     // 置いた物ごとの編集操作の可否の上書き（PlacedEditLocks 参照）。右クリックメニュー「編集の可否を設定...」で変える。
     // プロパティ表には出さない（専用のダイアログで編集する）。

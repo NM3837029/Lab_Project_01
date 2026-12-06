@@ -546,6 +546,7 @@ public class MapCanvas : Panel
                              def?.sprite, it.Angle, icon,
                              IsSelected(it) ? Color.Magenta : Color.FromArgb(255, 200, 0));
             DrawLockBadge(g, it.X, it.Y, ObjectWorldSize(def?.hitboxWidth ?? 0, def?.hitboxHeight ?? 0, 1f, it.Scale), it.EditLocks);
+            DrawLayerBadge(g, it.X, it.Y, ObjectWorldSize(def?.hitboxWidth ?? 0, def?.hitboxHeight ?? 0, 1f, it.Scale), it.Layer); // 奥・手前の札（中は出さない）
         }
 
         // 11. トリガー矩形 (Feature 5)。1件以上存在する場合のみ描画処理を呼ぶ（無駄な呼び出しを避ける）。
@@ -1470,6 +1471,8 @@ public class MapCanvas : Panel
             var miLocks = new ToolStripMenuItem(lockText);
             miLocks.Click += (s, e) => EditPlacedLocks(target);
             menu.Items.Add(miLocks);
+            // 置いた層（奥・中・手前）。プロパティ表の「レイヤー」と同じ値を、ここからも1クリックで変えられる
+            menu.Items.Add(BuildLayerMenu(new List<object> { target }));
             // 1マスより低いギミック（スイッチ・薄い足場など）を、マスの底（地面の上）へ下ろす
             if (target is PlacedGimmick lowPg)
             {
@@ -1520,12 +1523,64 @@ public class MapCanvas : Panel
         var miLocks = new ToolStripMenuItem($"編集の可否を設定（{n}個）...");
         miLocks.Click += (s, e) => EditSelectedLocks();
         menu.Items.Add(miLocks);
+        // 選んでいる敵・ギミック・アイテムの層をまとめて変える（トリガーなど層の無い物は数えない）
+        var layered = _selection.Where(o => GetPlacedLayer(o).HasValue).ToList();
+        if (layered.Count > 0) menu.Items.Add(BuildLayerMenu(layered));
         menu.Items.Add(new ToolStripSeparator());
         if (_tileSel.HasValue) { AddTileSelectionMenuItems(menu); menu.Items.Add(new ToolStripSeparator()); }
         var miDel = new ToolStripMenuItem($"削除（{n}個）");
         miDel.Click += (s, e) => DeleteSelection();
         menu.Items.Add(miDel);
         menu.Show(PointToScreen(new Point(cx, cy)));
+    }
+
+    // ===== 配置物の層（奥・中・手前）=====
+    // 敵・ギミック・アイテムの「レイヤー」を返す。層を持たない物（トリガーなど）は null。
+    private static ObjectLayer? GetPlacedLayer(object o) => o switch
+    {
+        PlacedEnemy e => e.Layer, PlacedGimmick g => g.Layer, PlacedItem i => i.Layer, _ => null,
+    };
+    private static void SetPlacedLayer(object o, ObjectLayer layer)
+    {
+        switch (o)
+        {
+            case PlacedEnemy e: e.Layer = layer; break;
+            case PlacedGimmick g: g.Layer = layer; break;
+            case PlacedItem i: i.Layer = layer; break;
+        }
+    }
+
+    // 右クリックメニューの「レイヤー」（奥・中・手前の3項目）を作る。targets 全員の層を、選んだ層へそろえる。
+    // 全員が同じ層のときは、その項目にチェックを付けて今の層が分かるようにする（ばらばらならチェックなし）。
+    // 選んだあとは、保存と「元に戻す」への登録（EditCompleted）、プロパティ表の表示し直し（ObjectSelected）まで行う。
+    private ToolStripMenuItem BuildLayerMenu(List<object> targets)
+    {
+        var layers = targets.Select(GetPlacedLayer).Where(l => l.HasValue).Select(l => l!.Value).Distinct().ToList();
+        string cur = layers.Count == 1 ? $"（いま：{layers[0]}）" : layers.Count > 1 ? "（いま：ばらばら）" : "";
+        string head = targets.Count > 1 ? $"レイヤー（{targets.Count}個）{cur}" : $"レイヤー{cur}";
+        var root = new ToolStripMenuItem(head)
+        {
+            ToolTipText = "同じ層の物どうしだけが当たり合います。遠景のタイルは奥、地形は中、近景は手前の床・壁です。",
+        };
+        foreach (var l in new[] { ObjectLayer.奥, ObjectLayer.中, ObjectLayer.手前 })
+        {
+            var mi = new ToolStripMenuItem(l.ToString()) { Checked = layers.Count == 1 && layers[0] == l };
+            mi.Click += (s, e) =>
+            {
+                bool changed = false;
+                foreach (var o in targets)
+                {
+                    if (GetPlacedLayer(o) is ObjectLayer old && old != l) { SetPlacedLayer(o, l); changed = true; }
+                }
+                if (!changed) return; // 全員もう同じ層なら、保存も履歴も増やさない
+                Fire(); Invalidate();
+                // メニューからの操作はマウスのドラッグではないので、ここで保存・履歴へ知らせる（削除メニューと同じ理由）
+                EditCompleted?.Invoke(this, EventArgs.Empty);
+                ObjectSelected?.Invoke(this, EventArgs.Empty); // プロパティ表の「レイヤー」の表示を新しい値にする
+            };
+            root.DropDownItems.Add(mi);
+        }
+        return root;
     }
 
     // タイルの選択範囲に対するメニュー項目（塗りつぶし・空にする・選択を解除）
