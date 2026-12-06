@@ -5200,6 +5200,24 @@ bool UpdatePhysicsCollisions(float& x, float& y, float dx, float dy, float& vy, 
     return gridGrounded || gimGrounded;
 }
 
+// HUD の層カード（情報の小窓の下に並ぶ「奥・中・手前」の3つのボタン）の、画面上の位置の覚え書き。
+// 描くのは HUD の描画（DrawHudLayer）で、クリックを調べるのはそれより前の入力処理なので、
+// 描いたときの四角（ウィンドウ座標）をここへ残し、次のフレームの入力処理で「どのボタンの上で押したか」を調べる。
+//   visible … 前のフレームでカードを描いたか（編集モードでない・物の編集が使えないステージ・拡大表示などで描かれなければ false）
+//   x1..y2  … 3つのボタンそれぞれの左上と右下（0=奥 1=中 2=手前）。HUD の描画が拡大されていても、描いた実寸のまま入る
+struct HudLayerCards {
+    bool visible = false;
+    int x1[3] = {}, y1[3] = {}, x2[3] = {}, y2[3] = {};
+    // (mx,my) がどのボタンの上かを返す。どれの上でもなければ -1。カードが出ていなければ常に -1
+    int Hit(int mx, int my) const {
+        if (!visible) return -1;
+        for (int i = 0; i < 3; i++)
+            if (mx >= x1[i] && mx <= x2[i] && my >= y1[i] && my <= y2[i]) return i;
+        return -1;
+    }
+};
+static HudLayerCards g_hudLayerCards;
+
 // プログラムのエントリーポイント（Windowsアプリケーションのmain関数に相当）。
 // DxLib/ImGuiの初期化、アセット読み込み、全ステージデータの構築、そしてメインループの実行までを行う、
 // このファイルで最も大きな関数。
@@ -6927,9 +6945,13 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
     // プレイヤー自身の層を、Q(奥へ)/E(手前へ)で1段ずつ動かす。端（奥・手前）では止まる。
     // 円形メニューの「レイヤー」（中→手前→奥→中と回る）と違い、押した向きへ確実に動く。
     // 選択状態には触れず、プレイヤーだけを対象にする。コスト・取り消し・効果音は EditLayerCycle と同じ。
-    auto EditPlayerLayerStep = [&](int dir) -> bool {
+    // 中身は「プレイヤーの層を target へ1回の操作で移す」EditPlayerLayerTo。
+    // HUD の層カード（奥・中・手前のボタン）をクリックしたときも同じ関数を通すので、
+    // Q/E とクリックで、コスト・取り消し・効果音・トースト・「できた」の記録がそろう。
+    // クリックで奥→手前のように2段とんでも、操作は1回ぶん（コストも1回ぶん、Ctrl+Z も1回で元へ戻る）。
+    auto EditPlayerLayerTo = [&](int target) -> bool {
         if (!g_stageObjectOps.layer) { EditDeniedWhy("このステージではレイヤーを変えられません"); return false; }
-        const int next = ClampLayer(player.layer + dir);
+        const int next = ClampLayer(target);
         if (next == player.layer) return false;
         const float cost = currentEditCost.flatDirectionFlip;
         if (editCost < cost) { EditDeniedCost(cost); return false; }
@@ -6944,6 +6966,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         ShowEditToast(b, 1);
         return true;
     };
+    // Q/E 用：今の層から dir（-1=奥へ / +1=手前へ）へ1段。端では ClampLayer で止まり、何もしない
+    auto EditPlayerLayerStep = [&](int dir) -> bool { return EditPlayerLayerTo(player.layer + dir); };
 
     // 配置時の値(editBase*)へ丸ごと戻す。
     // 以前は幅120・角度1.57079といった決め打ちだったため、120px以外のギミック
@@ -9148,6 +9172,31 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             if (cgRes2.consumed) { currentLeftClick = false; wheelRot = 0; }
             // ゲームの判定に使う色フィルタ（0=なし 1=赤 2=緑 3=青）は、色の輪の位置から求める
             playerColorFilter = ColorGrade::JudgeFilter(cgState);
+        }
+
+        // ===== HUD の層カード（奥・中・手前のボタン）をクリックして、プレイヤーの層を選ぶ =====
+        // Q/E と同じ働きを、マウスでもできるようにする。押したボタンの層へ直接移る（奥→手前も1回で）。
+        // ボタンの位置は、前のフレームの HUD の描画が g_hudLayerCards に残したもの（描いていなければ当たらない）。
+        // 受け付けるのは Q/E と同じ条件（物の編集が使える・Ctrl を押していない・ドラッグ中/範囲選択中/円形メニュー表示中でない）。
+        // ボタンの上で押し始めたクリックは、離すまで背後の操作（物の選択・射撃など）へ回さない。
+        // 今いる層のボタンを押したときも、何も起こさずにクリックだけ使い切る（背後の物を選んでしまわないように）。
+        {
+            static bool lcLastRaw = false, lcHold = false;
+            const bool lcRaw = currentLeftClick;
+            const bool lcPressed = lcRaw && !lcLastRaw;
+            lcLastRaw = lcRaw;
+            const bool lcAvail = isEditMode && currentScene == PLAY && !isShowingMessage && !menu.isOpen
+                              && objectEditOpEnabled && !editCtrlHeld && !gestureActive && !isAreaSelecting;
+            if (lcPressed && lcAvail) {
+                const int hit = g_hudLayerCards.Hit(mx, my);
+                if (hit >= 0) {
+                    static const int kLays[3] = { LAYER_BACK, LAYER_MID, LAYER_FRONT };
+                    EditPlayerLayerTo(kLays[hit]);
+                    lcHold = true;
+                }
+            }
+            if (!lcRaw) lcHold = false;
+            if (lcHold) currentLeftClick = false;
         }
 
         // ===== 編集ツールバー（左のアイコンバーと、下の時間操作ボタン。EditToolbar.h）=====
@@ -16682,6 +16731,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         };
 
         auto DrawHudLayer = [&](int ox, int oy, int ow, int oh) {
+            // 層カードのクリック位置は、このフレームで描いたときだけ有効にする（描かなければ前のフレームの位置で当たらないよう消す）
+            g_hudLayerCards.visible = false;
             if (currentScene != PLAY) return;
             DrawConditionMeters(ox, oy, ow, oh); // 色・明るさで出入りする物の近くのメーター（HUDの一番下に描く）
             const float sx = (float)ow / (float)SCREEN_WIDTH, sy = (float)oh / (float)SCREEN_HEIGHT;
@@ -16779,8 +16830,12 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             }
 
             // --- 層インジケータ：情報の小窓の下に、奥・中・手前の3つのボタンを並べ、プレイヤーのいる層を押し込む ---
-            // 操作は Q（奥へ）/ E（手前へ）。オブジェクト編集が使えるステージだけに出す。
+            // 操作は Q（奥へ）/ E（手前へ）か、ボタンを左クリック（押した層へ直接移る。入力処理の「HUD の層カード」を参照）。
+            // オブジェクト編集が使えるステージだけに出す。
+            // マウスが乗っているボタン（今いる層以外）は、うっすら明るくして「押せる」ことを見せる。
             if (isEditMode && IsEditToolEnabled(currentEditTools.objectEditEnabled, unlockedEditTools.objectEditEnabled)) {
+                int hmx = 0, hmy = 0; GetMousePoint(&hmx, &hmy); // ホバー判定用。入力処理の mx,my と同じウィンドウ座標
+                g_hudLayerCards.visible = true;
                 const int lx1 = X(osdX1), lx2 = X(osdX2), ly1 = Y(osdY2 + 6), ly2 = Y(osdY2 + 34);
                 UiTheme::Raised({ lx1, ly1, lx2, ly2 });
                 // 見出し「層」と操作キー「Q/E」の文字は付けない（3つのボタンの名前で分かる。キーは F1 の操作一覧にある）。
@@ -16793,7 +16848,16 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     const int bx1 = cx0 + cellW * li + pad, bx2 = cx0 + cellW * (li + 1) - pad;
                     const int by1 = ly1 + pad + 2, by2 = ly2 - pad - 2;
                     const bool on = (player.layer == lays[li]);
+                    // クリック判定用に、描いたボタンの四角をそのまま残す（入力処理は次のフレームでこれを見る）
+                    g_hudLayerCards.x1[li] = bx1; g_hudLayerCards.y1[li] = by1;
+                    g_hudLayerCards.x2[li] = bx2; g_hudLayerCards.y2[li] = by2;
                     if (on) UiTheme::Pressed({ bx1, by1, bx2, by2 }); else UiTheme::Raised({ bx1, by1, bx2, by2 });
+                    // ホバー：今いる層以外のボタンにマウスが乗っていたら、白をうすく重ねる
+                    if (!on && hmx >= bx1 && hmx <= bx2 && hmy >= by1 && hmy <= by2) {
+                        SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
+                        DrawBox(bx1 + 2, by1 + 2, bx2 - 1, by2 - 1, GetColor(255, 255, 255), TRUE);
+                        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                    }
                     const char* nm = LayerName(lays[li]);
                     const int tw = UiFont::Width(nm, fsm);
                     const unsigned int col = on ? UiTheme::Col(UiTheme::Current() == UiTheme::DARK ? htp.selInk : htp.ink) : hudInkSub;
