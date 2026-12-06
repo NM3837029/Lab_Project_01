@@ -865,6 +865,7 @@ struct PlacedItem {
     float scale = 1.0f;
     float angle = 0.0f;
     EditLockOverride lockOv; // 置いた物ごとの編集可否の上書き
+    int layer = 0;           // 置いたときのレイヤー（-1=奥 0=中 +1=手前）。PlacedEnemy と同じ理由で保持する
 };
 std::vector<PlacedItem> editorPlacedItems; // 現在編集中/プレイ中のステージに配置されているアイテムの一覧
 
@@ -2550,6 +2551,13 @@ struct Item {
     // 置いた物ごとの編集可否の上書き。アイテムはゲーム内の編集ツールでまだ選択できないため、現在は効果が無い
     // （Lab_Editor で設定・保存はでき、アイテムが選択できるようになったときにそのまま効く）。
     EditLockOverride lockOv;
+
+    // レイヤー（-1=奥 0=中 +1=手前）。ステージJSONの "layer" から読む（省略＝中）。
+    // 敵・ギミックと同じく、同じ層のプレイヤーだけが取れる（違う層からは触れても取れず、奥なら半透明・手前ならぼかしで見える）。
+    // 以前のアイテムは層を持たず全層共通だったので、既存のステージ（"layer" 無し）は全部「中」になる。
+    // ゲーム中の編集ではアイテムの層は変わらない（アイテムはまだ選べないため）。
+    // 集成体初期化（items.push_back({ ... })）の並びを崩さないよう、既定値つきで末尾に置く。
+    int layer = 0;
 };
 
 // 主要な構造体
@@ -2563,14 +2571,17 @@ struct Platform {
 // ============================================================================
 // レイヤー（層）
 //
-// プレイヤー・敵・ギミック・弾は、それぞれ「どの層にいるか」を持つ。
+// プレイヤー・敵・ギミック・アイテム・弾は、それぞれ「どの層にいるか」を持つ。
 //   -1 = 奥 ／ 0 = 中（既定。既存のステージは全部ここ）／ +1 = 手前
 // 【基本ルール】同じ層にいる物どうしだけが、当たり合う。
-//   接触ダメージ・弾の当たり・足場や壁になる・スイッチなどの作動、はすべて層が違えば素通りする。
-// 【例外】地形タイル（地面・壁）は、どの層の物にとっても常に固い（段階1の仕様。地形の層分けは今後）。
-// 層はプレイヤーの編集（右クリックメニューの「レイヤー」）で変えられる。
-// 見た目は、プレイヤーと違う層の物を半透明に描いて、「今は触れない」ことを伝える。
-// ステージJSONでは、敵・ギミックの各エントリに "layer": -1/0/1 と書く（省略＝0。Lab_Editor の PlacedEnemy / PlacedGimmick にも同名の項目がある）。
+//   接触ダメージ・弾の当たり・足場や壁になる・スイッチなどの作動・アイテムを取る、はすべて層が違えば素通りする。
+// 【タイル】遠景＝奥、地形＝中、近景＝手前の床・壁（「層ごとの地形」LayerDecoSolid / LayerMapSolid を参照）。
+//   ただし当たり判定のある遠景・近景のタイルが1枚も無いステージでは、地形はどの層にとっても固い（全層共通）。
+// 【例外】ゴールは層を持たない（どの層からでも触れる）。
+// 層はプレイヤーの編集（右クリックメニューの「レイヤー」、Q/E、HUD の層ボタン）で変えられる。
+// 見た目は、プレイヤーから見て奥の層の物を半透明、手前の層の物をぼかしで描いて、「今は触れない」ことを伝える。
+// ステージJSONでは、敵・ギミック・アイテムの各エントリに "layer": -1/0/1 と書く
+// （省略＝0。Lab_Editor の PlacedEnemy / PlacedGimmick / PlacedItem にも同名の項目がある）。
 // ============================================================================
 const int LAYER_BACK  = -1; // 奥
 const int LAYER_MID   =  0; // 中
@@ -4890,7 +4901,8 @@ bool CheckPlatformCollision(float& x, float& y, float& vy, int width, int height
 // ===== 層ごとの地形（2026-12-03）=====
 // タイルの3つの層（Lab_Editor の「遠景」「地形」「近景」＝ステージ JSON の deco_back / map / deco_front）を、
 // 物の層（奥 / 中 / 手前）に対応させる。
-//   ・地形（map）……… これまでどおり、どの層の物にとっても固い（全層共通の床・壁）
+//   ・地形（map）……… どの層の物にとっても固い（全層共通の床・壁）。ただし 2026-12-06 から、
+//                       当たり判定のある遠景・近景のタイルがあるステージでは中の層だけの床・壁になる（下の LayerMapSolid を参照）
 //   ・遠景（deco_back）… 奥の層の物にとってだけ固い（当たり判定ありのタイルのとき）
 //   ・近景（deco_front）… 手前の層の物にとってだけ固い
 // 以前は遠景・近景はただの飾りで、どの層の物も素通りしたため、「奥の層だけにある足場」「手前の層だけにある壁」を
@@ -4922,6 +4934,46 @@ bool LayerDecoSolid(int tx, int ty, int objLayer, const std::vector<TileDefiniti
     return tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable;
 }
 
+// ===== 地形（map）を「中の層だけの床・壁」にするか（2026-12-06）=====
+// 上の「層ごとの地形」は最初、地形を全層共通にしていた。そのため奥や手前へ移っても中の床に立てて、
+// 「奥の層の道」「手前の層の道」をタイルで分けて作れなかった（ユーザー指摘：奥・手前のとき中の床を踏めてしまう）。
+// そこで、ステージに「当たり判定のある遠景・近景のタイル」が1枚でもあれば、層ごとの地形を作ったステージとみなし、
+//   ・地形（map）… 中の層の物にとってだけ固い
+//   ・遠景 ……… 奥の層の物にとってだけ固い
+//   ・近景 ……… 手前の層の物にとってだけ固い
+// の排他的な決まりにする。1枚も無いステージ（遠景・近景を飾りにしか使っていない、層の道を作っていない）は、
+// これまでどおり地形が全層共通のまま。そうしないと、奥・手前の床がどこにも無いステージで Q/E を押した瞬間に
+// 地面をすり抜けて落ちてしまう（puzzle_7 のように「全層共通の地面の上で、ギミックだけ層を分ける」作りも遊べなくなる）。
+// 判定は毎回タイルを全部なめると重いので、ステージの添字と遠景・近景の配列が変わったときだけ数え直す。
+bool StageHasLayerTerrain(const std::vector<TileDefinition>& tileDefs) {
+    if (g_layerStages == nullptr || g_layerStageIdx == nullptr) return false;
+    const int idx = *g_layerStageIdx;
+    if (idx < 0 || idx >= (int)g_layerStages->size()) return false;
+    const StageData& st = (*g_layerStages)[idx];
+    // 覚えておく鍵：どのステージか（添字と置き場所）、遠景・近景の配列の置き場所と大きさ、タイル定義の数
+    static int cIdx = -2; static const void* cSt = nullptr; static const void* cB = nullptr; static const void* cF = nullptr;
+    static size_t cBn = 0, cFn = 0, cDefs = 0; static bool cRes = false;
+    const void* b = st.decoMapBack.empty() ? nullptr : (const void*)st.decoMapBack.data();
+    const void* f = st.decoMapFront.empty() ? nullptr : (const void*)st.decoMapFront.data();
+    if (idx == cIdx && &st == cSt && b == cB && f == cF && st.decoMapBack.size() == cBn && st.decoMapFront.size() == cFn && tileDefs.size() == cDefs) return cRes;
+    auto anySolid = [&](const std::vector<std::vector<int>>& m) {
+        for (const auto& row : m)
+            for (int tid : row)
+                if (tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) return true;
+        return false;
+    };
+    cRes = anySolid(st.decoMapBack) || anySolid(st.decoMapFront);
+    cIdx = idx; cSt = &st; cB = b; cF = f; cBn = st.decoMapBack.size(); cFn = st.decoMapFront.size(); cDefs = tileDefs.size();
+    return cRes;
+}
+
+// 層 objLayer の物にとって、地形（map）のタイルが固いか。
+// 中の層なら常に固い。奥・手前は、層ごとの地形を作ったステージ（StageHasLayerTerrain）では固くない（すり抜ける）。
+bool LayerMapSolid(int objLayer, const std::vector<TileDefinition>& tileDefs) {
+    if (objLayer == LAYER_MID) return true;
+    return !StageHasLayerTerrain(tileDefs);
+}
+
 // X方向のタイルマップ衝突判定と補正
 // objLayer … 動いている物の層。奥なら遠景、手前なら近景の固いタイルにもぶつかる（上の「層ごとの地形」を参照）
 void CheckGridCollisionX(float& x, float y, int width, float scale, int height, const std::vector<std::vector<int>>& map, const std::vector<TileDefinition>& tileDefs, float vx, int objLayer = 0) {
@@ -4947,7 +4999,7 @@ void CheckGridCollisionX(float& x, float y, int width, float scale, int height, 
                 if (ty < 0 || ty >= mapH) continue;
                 if (startX >= 0 && startX < mapW) {
                     int tid = map[ty][startX];
-                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(startX, ty, objLayer, tileDefs)) {
+                    if ((LayerMapSolid(objLayer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(startX, ty, objLayer, tileDefs)) {
                         x = cellRightX;
                         break;
                     }
@@ -4965,7 +5017,7 @@ void CheckGridCollisionX(float& x, float y, int width, float scale, int height, 
                 if (ty < 0 || ty >= mapH) continue;
                 if (endX >= 0 && endX < mapW) {
                     int tid = map[ty][endX];
-                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(endX, ty, objLayer, tileDefs)) {
+                    if ((LayerMapSolid(objLayer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(endX, ty, objLayer, tileDefs)) {
                         x = cellLeftX - objW;
                         break;
                     }
@@ -5000,7 +5052,7 @@ bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, i
                 if (tx < 0 || tx >= mapW) continue;
                 if (footY >= 0 && footY < mapH) {
                     int tid = map[footY][tx];
-                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, footY, objLayer, tileDefs)) {
+                    if ((LayerMapSolid(objLayer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, footY, objLayer, tileDefs)) {
                         y = cellTopY - objH;
                         vy = 0.0f;
                         isGrounded = true;
@@ -5020,7 +5072,7 @@ bool CheckGridCollisionY(float x, float& y, float& vy, int width, float scale, i
                 if (tx < 0 || tx >= mapW) continue;
                 if (headY >= 0 && headY < mapH) {
                     int tid = map[headY][tx];
-                    if ((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, headY, objLayer, tileDefs)) {
+                    if ((LayerMapSolid(objLayer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, headY, objLayer, tileDefs)) {
                         y = cellBottomY;
                         vy = 0.0f;
                         break;
@@ -6607,7 +6659,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     for (int tx = tx0; tx <= tx1; tx++) {
                         if (tx < 0 || tx >= mapW) continue;
                         int tid = mp[ty][tx];
-                        if (!((tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, ty, lay, tileDefs))) continue;
+                        if (!((LayerMapSolid(lay, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tx, ty, lay, tileDefs))) continue;
                         float ox = fminf(x + w, (float)((tx + 1) * TILE_SIZE)) - fmaxf(x, (float)(tx * TILE_SIZE));
                         float oy = fminf(y + h, (float)((ty + 1) * TILE_SIZE)) - fmaxf(y, (float)(ty * TILE_SIZE));
                         if (ox > 0.0f && oy > 0.0f) area += ox * oy;
@@ -6617,6 +6669,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         }
         for (const auto& gm : gimmicks) {
             if (&gm == self || !gm.isActive || gm.isTimelineCut) continue;
+            // 違う層の足場・壁は、その物にとっては無いのと同じ（衝突判定と同じく SameLayer で外す）
+            if (!SameLayer(gm.layer, lay)) continue;
             // 衝突判定（CheckGimmickCollisionX/Y）が「壁・床」として扱っている型だけを地形とみなす
             bool solid = gm.type == GIMMICK_SCALABLE_BOX || gm.type == GIMMICK_SCALABLE_GROUND || gm.type == GIMMICK_PUSHABLE_ROCK
                       || gm.type == GIMMICK_FASTFORWARD_GATE || gm.type == GIMMICK_REWIND_GATE || gm.type == GIMMICK_BREAKABLE_BLOCK
@@ -6953,6 +7007,18 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         if (!g_stageObjectOps.layer) { EditDeniedWhy("このステージではレイヤーを変えられません"); return false; }
         const int next = ClampLayer(target);
         if (next == player.layer) return false;
+        // 移った先の層で、タイルや足場の中に埋まってしまうなら移らせない。
+        // 地形・遠景・近景が層ごとに別の床・壁になったので、例えば奥の道から中へ移った場所が中の壁の中だと、
+        // そのまま埋まって動けなくなる（衝突判定は「動いた量」を基準に押し戻すので、深く入ると押し出されない）。
+        // 箱は上下左右 2px ずつ内側へ縮めて調べる（床の上に立っているだけ・壁に触れているだけは「埋まる」に数えない）。
+        {
+            const float pw = (float)player.width * player.scale, ph = (float)player.height * player.scale;
+            if (SolidOverlapArea(player.x + 2.0f, player.y + 2.0f, pw - 4.0f, ph - 4.0f, nullptr, next) > 1.0f) {
+                char why[96]; sprintf_s(why, sizeof(why), "「%s」の層では壁の中に入ってしまうため、移れません", LayerName(next));
+                EditDeniedWhy(why);
+                return false;
+            }
+        }
         const float cost = currentEditCost.flatDirectionFlip;
         if (editCost < cost) { EditDeniedCost(cost); return false; }
         FlushWheelUndo();
@@ -7621,6 +7687,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             newItem.assetId = id;
                             newItem.handle = iHandle;
                             newItem.angle = ij.value("angle", 0.0f);
+                            newItem.layer = ClampLayer(ij.value("layer", 0)); // 置いた層（省略＝中）。同じ層のプレイヤーだけが取れる
                             ReadEditLockOverride(ij, newItem.lockOv); // 置いた物ごとの編集可否（アイテムは今は効果なし）
                             jsonStage.items.push_back(newItem);
                         }
@@ -10729,7 +10796,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             for (int cc = c0; cc <= c1; cc++) {
                                 if (cc < 0 || cc >= (int)mpP[rr].size()) continue;
                                 int tid = mpP[rr][cc];
-                                if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, player.layer, tileDefs)) return true;
+                                if ((LayerMapSolid(player.layer, tileDefs) && tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, player.layer, tileDefs)) return true;
                             }
                         }
                         for (const auto& gS : gimmicks) {
@@ -10836,7 +10903,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                             for (int c = colL; c <= colR; ++c) {
                                                 if (c < 0 || c >= mapW) continue;
                                                 int tid = liftMap[r][c];
-                                                if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(c, r, gim.layer, tileDefs)) { hit = true; break; }
+                                                if ((LayerMapSolid(gim.layer, tileDefs) && tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(c, r, gim.layer, tileDefs)) { hit = true; break; }
                                             }
                                             if (hit) {
                                                 float floorTopY = (float)(r * TILE_SIZE) - liftH;
@@ -11113,7 +11180,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(py / TILE_SIZE);
                                 if (mpP.empty() || tRow < 0 || tRow >= (int)mpP.size() || tCol < 0 || tCol >= (int)mpP[0].size()) return false;
                                 int tid = mpP[tRow][tCol];
-                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
+                                return (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                             };
                             float bodyW = (float)enemy.hitboxWidth * enemy.scale;
                             float bodyH = (float)enemy.hitboxHeight * enemy.scale;
@@ -11494,7 +11561,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool groundAhead = false;
                                 if (!mpW.empty() && tRowW >= 0 && tRowW < (int)mpW.size() && tColW >= 0 && tColW < (int)mpW[0].size()) {
                                     int tid = mpW[tRowW][tColW];
-                                    groundAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColW, tRowW, enemy.layer, tileDefs);
+                                    groundAhead = (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColW, tRowW, enemy.layer, tileDefs);
                                 }
                                 // 縮小されている、または暗くて足元が見えないときは崖で止まらず落ちる
                                 if (!groundAhead && !er.shrunk && g_screenFx.brightness >= 0.6f) enemy.vx = 0.0f;
@@ -11533,7 +11600,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool wallAhead = false;
                                 if (!mpC.empty() && tRowC >= 0 && tRowC < (int)mpC.size() && tColC >= 0 && tColC < (int)mpC[0].size()) {
                                     int tid = mpC[tRowC][tColC];
-                                    wallAhead = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColC, tRowC, enemy.layer, tileDefs);
+                                    wallAhead = (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColC, tRowC, enemy.layer, tileDefs);
                                 }
                                 // 拡大されて重くなった個体は壁を越えられない（段差で足止めできる）
                                 if (wallAhead && std::abs(enemy.vy) < 1.0f && !er.enlarged) {
@@ -11783,7 +11850,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         if (!mpFa.empty() && tRowFa >= 0 && tRowFa < (int)mpFa.size() &&
                                             tColFa >= 0 && tColFa < (int)mpFa[0].size()) {
                                             int tidFa = mpFa[tRowFa][tColFa];
-                                            if ((tidFa >= 0 && tidFa < (int)tileDefs.size() && tileDefs[tidFa].isCollidable) || LayerDecoSolid(tColFa, tRowFa, enemy.layer, tileDefs)) {
+                                            if ((LayerMapSolid(enemy.layer, tileDefs) && tidFa >= 0 && tidFa < (int)tileDefs.size() && tileDefs[tidFa].isCollidable) || LayerDecoSolid(tColFa, tRowFa, enemy.layer, tileDefs)) {
                                                 landedOnGround = true;
                                             }
                                         }
@@ -12266,7 +12333,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 bool destSolid = false;
                                 if (!mpTp.empty() && tRowTp >= 0 && tRowTp < (int)mpTp.size() && tColTp >= 0 && tColTp < (int)mpTp[0].size()) {
                                     int tid = mpTp[tRowTp][tColTp];
-                                    destSolid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColTp, tRowTp, enemy.layer, tileDefs);
+                                    destSolid = (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tColTp, tRowTp, enemy.layer, tileDefs);
                                 }
                                 if (!destSolid) {
                                     enemy.x = destX;
@@ -12939,7 +13006,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         bool solid = false;
                                         if (!mpM.empty() && tRow >= 0 && tRow < (int)mpM.size() && tCol >= 0 && tCol < (int)mpM[0].size()) {
                                             int tid = mpM[tRow][tCol];
-                                            solid = (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
+                                            solid = (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                                         }
                                         if (!solid) { enemy.x = destX; enemy.y = destY; }
                                         if (edef) SoundManager::Get().PlaySe(edef->seAttack);
@@ -13053,7 +13120,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(py / TILE_SIZE);
                                 if (mpPc.empty() || tRow < 0 || tRow >= (int)mpPc.size() || tCol < 0 || tCol >= (int)mpPc[0].size()) return false;
                                 int tid = mpPc[tRow][tCol];
-                                return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
+                                return (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                             };
                             float bodyWpc = (float)enemy.hitboxWidth * enemy.scale;
                             float bodyHpc = (float)enemy.hitboxHeight * enemy.scale;
@@ -13164,7 +13231,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 int tRow = (int)(footY / TILE_SIZE);
                                 if (!mpS.empty() && tRow >= 0 && tRow < (int)mpS.size() && tCol >= 0 && tCol < (int)mpS[0].size()) {
                                     int tid = mpS[tRow][tCol];
-                                    return (tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
+                                    return (LayerMapSolid(enemy.layer, tileDefs) && tid >= 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(tCol, tRow, enemy.layer, tileDefs);
                                 }
                                 return false;
                             };
@@ -13267,7 +13334,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                     for (int cc = c0; cc <= c1; cc++) {
                                         if (cc < 0 || cc >= (int)mpW[rr].size()) continue;
                                         int tid = mpW[rr][cc];
-                                        if ((tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, enemy.layer, tileDefs)) return true;
+                                        if ((LayerMapSolid(enemy.layer, tileDefs) && tid > 0 && tid < (int)tileDefs.size() && tileDefs[tid].isCollidable) || LayerDecoSolid(cc, rr, enemy.layer, tileDefs)) return true;
                                     }
                                 }
                                 // 一方通行の壁：いまの進行方向が、通れる向きの逆なら、壁として跳ね返る（通れる向きなら素通り）
@@ -13665,7 +13732,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             } else {
                 if (!isPaused || isStepFrame) {
                     // アイテムの通常衝突検出
-                    if (item.isActive && !item.isCollected) {
+                    // 違う層のアイテムは、重なっても取れない（敵・ギミックと同じ「同じ層だけが当たる」決まり）
+                    if (item.isActive && !item.isCollected && SameLayer(item.layer, player.layer)) {
                         float pw_scaled = (float)player.width * player.scale;
                         float ph_scaled = (float)player.height * player.scale;
                         // 衝突チェック
@@ -13702,7 +13770,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
                     // Feature: Composite Multi-Part Objects (Parts-M4) — パーツに触れてもアイテム全体を回収する
                     // （アイテムは回収と同時に消えるため、パーツ単体を破壊する概念は無い＝装飾/収集判定のみ）
-                    if (item.isActive && !item.isCollected) {
+                    if (item.isActive && !item.isCollected && SameLayer(item.layer, player.layer)) {
                         float pw_scaled = (float)player.width * player.scale;
                         float ph_scaled = (float)player.height * player.scale;
                         for (const auto& part : item.parts) {
@@ -13824,7 +13892,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 // tileDefs の範囲チェックが必要。ここは isCollidable を読む13箇所のうち
                                 // 唯一ガードが無く、タイル定義を削除したステージを開くと範囲外参照になっていた
                                 // （タイルを削除してもステージ側の古いidは書き換わらないため）。
-                                if (t >= 0 && t < (int)tileDefs.size() && tileDefs[t].isCollidable) {
+                                if (LayerMapSolid(bullets[i].layer, tileDefs) && t >= 0 && t < (int)tileDefs.size() && tileDefs[t].isCollidable) {
                                     // 壊せるタイルなら、消える前にこの場で壊す。
                                     //
                                     // 【重要】ここで壊さないと壊せるタイルは弾では絶対に壊せない。
@@ -15704,6 +15772,12 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         DrawBackDeco();
 
         // タイルマップの描画（可変サイズ対応）
+        // 層ごとの地形を作ったステージで、プレイヤーが奥・手前にいる間は、地形（中の層の床・壁）を半透明で描く。
+        // そのとき地形はプレイヤーにとって通り抜けられる（LayerMapSolid）ので、「今は踏めない」ことを見た目で分かるようにする。
+        // 作業用の画面へ普通に描いてから、濃さ 120/255 で重ねる（TranslucentScope の説明を参照）。
+        // スコープはこの描画ブロックの終わりで閉じ、次の近景・物の描画には効かない。
+        {
+        TranslucentScope mapGhost(!LayerMapSolid(player.layer, tileDefs), 120);
         const auto& currentMap = stages[currentStageIdx].map;
         int mapRowCount = (int)currentMap.size();
         int mapColCount = mapRowCount > 0 ? (int)currentMap[0].size() : 0;
@@ -15737,6 +15811,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 }
             }
         }
+        } // 地形の半透明（mapGhost）はここまで
 
         // 近景（前面）は、プレイヤー・敵より手前に見えるよう、プレイヤーを描いたあとで描く（DrawFrontDeco の呼び出しを参照）
 
@@ -15773,6 +15848,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // アイテムの描画（assetIdごとのスプライトがあればそれを使い、無ければcoinHandleにフォールバック）
         for (const auto& item : items) {
             if (item.isActive && !item.isCollected) {
+                LayerGhostScope itemGhost(LayerLookOf(item.layer, player.layer)); // 層ごとの見た目（プレイヤーから見て奥＝半透明、手前＝ぼかし）。敵と同じ決まり
                 DrawPartsPass(item.parts, cameraX, cameraY, true); // Feature: Composite Multi-Part Objects (Parts-M5)
                 int icx = (int)(item.x - cameraX);
                 int icy = (int)(item.y - cameraY);
@@ -17728,6 +17804,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                             PlacedItem pi = {def_idx, e["x"], e["y"]};
                                             pi.scale = e.value("scale", 1.0f);
                                             pi.angle = e.value("angle", 0.0f);
+                                            pi.layer = ClampLayer(e.value("layer", 0)); // 置いた層。ここで持たないと、この画面からの保存で消える
                                             ReadEditLockOverride(e, pi.lockOv);
                                             editorPlacedItems.push_back(pi);
                                         }
@@ -17819,6 +17896,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     json j = { {"id", itemDefs[i.def_idx].id}, {"x", i.x}, {"y", i.y} };
                     if (i.scale != 1.0f) j["scale"] = i.scale;
                     if (i.angle != 0.0f) j["angle"] = i.angle;
+                    if (i.layer != 0) j["layer"] = i.layer; // 既定（中）のときは書かない（既存ステージの差分を増やさない）
                     WriteEditLockOverride(j, i.lockOv);
                     stageData["items"].push_back(j);
                 }
