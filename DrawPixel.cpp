@@ -4557,7 +4557,7 @@ static bool g_layerBlurOk = true;
 //
 // 【見え方の決まり（2026-12-07 改め）】カメラのピントがプレイヤーの層に合っている、という見立て。
 //   ・同じ層 … そのまま
-//   ・奥     … ぼかし（ピントの外）
+//   ・奥     … ぼかし（ピントの外）＋ほんの少しの空気の青み（LAYER_AIR_*。遠くの物ほど青みがかる空気遠近法）
 //   ・手前   … ぼかし＋暗い影絵（カメラのすぐ前をさえぎる物。暗く、少し透けてうしろのプレイヤーが見える）
 // 以前は「奥＝半透明、手前＝ぼかし」だったが、手前のブロック・配置物が奥の物と似て見えて区別しにくい、という指摘を受けて改めた。
 // 奥と手前のどちらにも「ぼかし」を使い、手前だけを暗い影絵にすることで、ひと目で「前をさえぎっている物」と分かるようにする。
@@ -4572,6 +4572,11 @@ static const int LAYER_BLUR_PARAM_FRONT = 650; // 手前のぼかしの強さ。
 // 濃さを 255 にしないのは、手前の壁のうしろにいるプレイヤー・敵が見えなくならないようにするため。
 static const int LAYER_SIL_R = 40, LAYER_SIL_G = 43, LAYER_SIL_B = 58;
 static const int LAYER_SIL_ALPHA = 185;
+// 奥の「空気の色」（明るさの掛け算。0〜255）。遠くの物ほど空気の層ごしに見えて青みがかる（空気遠近法）のを、ほんの少しだけ足す。
+// 青はそのまま、赤と緑を少しだけ落とす掛け算なので、全体がわずかに暗く・青っぽくなる。ぼかしと合わせて「奥にある」ことが分かる。
+// 掛け算だけなので処理はほぼ増えない（2026-12-07 追加。ユーザー依頼「奥側の物を、空気がほんの少し青っぽく見えるように」）。
+// 灰色の石のタイルで試すと 214,226 では青みが目立ったので、少し弱めて 222,232 にした。
+static const int LAYER_AIR_R = 222, LAYER_AIR_G = 232, LAYER_AIR_B = 255;
 
 // 作業用の画面 src に描いた物を、層の見え方 look に合わせてぼかす。加工後の画面を返す（spare へ書く）。
 // 同じ層、またはぼかしが使えない環境では src をそのまま返す（ぼかしの失敗は1回で諦め、以後は試さない。ゲームは止めない）。
@@ -4583,9 +4588,11 @@ static int LayerLookBlur(int src, int spare, int look) {
     return src;
 }
 // 加工した作業画面を元の画面へ重ねる直前・直後に呼ぶ。手前なら明るさを影絵の色へ落とし、濃さを影絵の濃さまで下げる。
+// 奥なら、明るさに空気の色（LAYER_AIR_*）を掛けて、ほんの少し青みがからせる（濃さはそのまま）。
 // alpha255 … 物ごとの透明度（ギミックの見た目の編集など）。手前のときは、それと影絵の濃さの薄いほうを使う。
-// 重ね方は乗算済みαブレンド（PMA）。明るさの掛け算は色にだけ効き、α（形）はそのまま残るので、形どおりの暗い影絵になる。
+// 重ね方は乗算済みαブレンド（PMA）。明るさの掛け算は色にだけ効き、α（形）はそのまま残るので、形どおりの影絵・色味になる。
 static int LayerLookOverlayBegin(int look, int alpha255) {
+    if (look == LAYER_BACK) { SetDrawBright(LAYER_AIR_R, LAYER_AIR_G, LAYER_AIR_B); return alpha255; }
     if (look != LAYER_FRONT) return alpha255;
     SetDrawBright(LAYER_SIL_R, LAYER_SIL_G, LAYER_SIL_B);
     return alpha255 < LAYER_SIL_ALPHA ? alpha255 : LAYER_SIL_ALPHA;
@@ -16420,10 +16427,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 float bulletFit = ComputeFitScale(bullets[i].handle, (float)BULLET_DRAW_SIZE, (float)BULLET_DRAW_SIZE) * bullets[i].scale;
                 // プレイヤーから見て別の層の弾の見え方。
                 // 弾は数が多く、1発ずつ画面全体をぼかすと重いので、ぼかしは使わず軽い代わりで描く：
-                //   奥 … 半透明（LAYER_GHOST_ALPHA）
+                //   奥 … 半透明（LAYER_GHOST_ALPHA）に、配置物・タイルの奥と同じ空気の青み（LAYER_AIR_*）を掛ける
                 //   手前 … 暗い影絵（配置物・タイルの手前と同じ色と濃さ。明るさの掛け算だけなので軽い）
                 const int bulletLook = LayerLookOf(bullets[i].layer, player.layer);
-                if (bulletLook == LAYER_BACK) SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_GHOST_ALPHA);
+                if (bulletLook == LAYER_BACK) { SetDrawBright(LAYER_AIR_R, LAYER_AIR_G, LAYER_AIR_B); SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_GHOST_ALPHA); }
                 else if (bulletLook == LAYER_FRONT) { SetDrawBright(LAYER_SIL_R, LAYER_SIL_G, LAYER_SIL_B); SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_SIL_ALPHA); }
                 DrawRotaGraph(bcx, bcy, bulletFit, bulletAngle, bullets[i].handle, TRUE);
                 if (bulletLook != LAYER_MID) { SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255); }
