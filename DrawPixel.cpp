@@ -2553,7 +2553,7 @@ struct Item {
     EditLockOverride lockOv;
 
     // レイヤー（-1=奥 0=中 +1=手前）。ステージJSONの "layer" から読む（省略＝中）。
-    // 敵・ギミックと同じく、同じ層のプレイヤーだけが取れる（違う層からは触れても取れず、奥なら半透明・手前ならぼかしで見える）。
+    // 敵・ギミックと同じく、同じ層のプレイヤーだけが取れる（違う層からは触れても取れず、奥ならぼかし・手前ならぼかし＋影絵で見える）。
     // 以前のアイテムは層を持たず全層共通だったので、既存のステージ（"layer" 無し）は全部「中」になる。
     // ゲーム中の編集ではアイテムの層は変わらない（アイテムはまだ選べないため）。
     // 集成体初期化（items.push_back({ ... })）の並びを崩さないよう、既定値つきで末尾に置く。
@@ -2579,7 +2579,7 @@ struct Platform {
 //   ただし当たり判定のある遠景・近景のタイルが1枚も無いステージでは、地形はどの層にとっても固い（全層共通）。
 // 【例外】ゴールは層を持たない（どの層からでも触れる）。
 // 層はプレイヤーの編集（右クリックメニューの「レイヤー」、Q/E、HUD の層ボタン）で変えられる。
-// 見た目は、プレイヤーから見て奥の層の物を半透明、手前の層の物をぼかしで描いて、「今は触れない」ことを伝える。
+// 見た目は、プレイヤーから見て奥の層の物をぼかし、手前の層の物をぼかし＋暗い影絵で描いて、「今は触れない」ことを伝える。
 // ステージJSONでは、敵・ギミック・アイテムの各エントリに "layer": -1/0/1 と書く
 // （省略＝0。Lab_Editor の PlacedEnemy / PlacedGimmick / PlacedItem にも同名の項目がある）。
 // ============================================================================
@@ -4552,16 +4552,48 @@ static bool g_lookFilterOk = true;
 // 手前の層をぼかすフィルタ。失敗したら以後は試さず、ぼかさずに描く（ゲームは止めない）
 static bool g_layerBlurOk = true;
 // 見た目に使う層。「プレイヤーの層から見て」その物が手前か奥かを、手前(+1)／同じ(0)／奥(-1)で返す。
-// 手前の物はぼかし、同じ層は普通、奥の物は半透明に描く。プレイヤーが層を変えると、画面全体の前後が入れ替わる。
+// プレイヤーが層を変えると、画面全体の前後が入れ替わる。
 // （物の層そのものでなく相対にしているのは、全部が「中」のステージでも、自分の層を変えれば見た目が変わるようにするため）
+//
+// 【見え方の決まり（2026-12-07 改め）】カメラのピントがプレイヤーの層に合っている、という見立て。
+//   ・同じ層 … そのまま
+//   ・奥     … ぼかし（ピントの外）
+//   ・手前   … ぼかし＋暗い影絵（カメラのすぐ前をさえぎる物。暗く、少し透けてうしろのプレイヤーが見える）
+// 以前は「奥＝半透明、手前＝ぼかし」だったが、手前のブロック・配置物が奥の物と似て見えて区別しにくい、という指摘を受けて改めた。
+// 奥と手前のどちらにも「ぼかし」を使い、手前だけを暗い影絵にすることで、ひと目で「前をさえぎっている物」と分かるようにする。
+// 配置物（敵・ギミック・アイテム：LayerGhostScope / GimLookScope）とタイル（遠景・地形・近景）は同じ決まりで描く。
 static inline int LayerLookOf(int objLayer, int playerLayer) {
     return objLayer > playerLayer ? LAYER_FRONT : (objLayer < playerLayer ? LAYER_BACK : LAYER_MID);
 }
-static const int LAYER_BLUR_WIDTH = 16;   // ガウスぼかしの範囲（8/16/32）
-static const int LAYER_BLUR_PARAM = 500;  // ぼかしの強さ（100 で約1ピクセル）
+static const int LAYER_BLUR_WIDTH = 16;        // ガウスぼかしの範囲（8/16/32）。広げると重くなるので 16 のまま
+static const int LAYER_BLUR_PARAM_BACK = 450;  // 奥のぼかしの強さ（100 で約1ピクセル）
+static const int LAYER_BLUR_PARAM_FRONT = 650; // 手前のぼかしの強さ。カメラに近い物ほど大きくぼけるので、奥より強くする
+// 手前の影絵の色（明るさの掛け算。0〜255）と濃さ（0〜255）。暗い青みがかった灰色を、少し透かして重ねる。
+// 濃さを 255 にしないのは、手前の壁のうしろにいるプレイヤー・敵が見えなくならないようにするため。
+static const int LAYER_SIL_R = 40, LAYER_SIL_G = 43, LAYER_SIL_B = 58;
+static const int LAYER_SIL_ALPHA = 185;
+
+// 作業用の画面 src に描いた物を、層の見え方 look に合わせてぼかす。加工後の画面を返す（spare へ書く）。
+// 同じ層、またはぼかしが使えない環境では src をそのまま返す（ぼかしの失敗は1回で諦め、以後は試さない。ゲームは止めない）。
+static int LayerLookBlur(int src, int spare, int look) {
+    if (look == LAYER_MID || !g_layerBlurOk) return src;
+    const int param = (look == LAYER_FRONT) ? LAYER_BLUR_PARAM_FRONT : LAYER_BLUR_PARAM_BACK;
+    if (GraphFilterBlt(src, spare, DX_GRAPH_FILTER_GAUSS, LAYER_BLUR_WIDTH, param) == 0) return spare;
+    g_layerBlurOk = false;
+    return src;
+}
+// 加工した作業画面を元の画面へ重ねる直前・直後に呼ぶ。手前なら明るさを影絵の色へ落とし、濃さを影絵の濃さまで下げる。
+// alpha255 … 物ごとの透明度（ギミックの見た目の編集など）。手前のときは、それと影絵の濃さの薄いほうを使う。
+// 重ね方は乗算済みαブレンド（PMA）。明るさの掛け算は色にだけ効き、α（形）はそのまま残るので、形どおりの暗い影絵になる。
+static int LayerLookOverlayBegin(int look, int alpha255) {
+    if (look != LAYER_FRONT) return alpha255;
+    SetDrawBright(LAYER_SIL_R, LAYER_SIL_G, LAYER_SIL_B);
+    return alpha255 < LAYER_SIL_ALPHA ? alpha255 : LAYER_SIL_ALPHA;
+}
+static void LayerLookOverlayEnd() { SetDrawBright(255, 255, 255); }
 // 描き先を、いまの画面と同じ大きさの作業用画面（g_lookScrA）へ切り替えて空にする。成功したら true（prev へ元の描き先を入れる）。
 // 失敗（画面が作れない）したら描き先は変えずに false を返すので、呼び出し側は何もせず普通に描けばよい。
-// ギミックの見た目の編集（GimLookScope）と、別の層の物を半透明にする描画（LayerGhostScope）が共有する。
+// ギミックの見た目の編集（GimLookScope）と、別の層の物をぼかす・影絵にする描画（LayerGhostScope）が共有する。
 static bool LookScreenBegin(int& prev) {
     prev = GetDrawScreen();
     int w = 0, h = 0;
@@ -4582,7 +4614,7 @@ static bool LookScreenBegin(int& prev) {
 struct GimLookScope {
     const Gimmick& g;
     float cy;               // ギミックの中心の画面Y（上下反転の軸）
-    int layer;              // この物の層。奥は半透明（LAYER_GHOST_ALPHA）、手前はぼかして重ねる。中は何もしない
+    int layer;              // この物の層。奥はぼかし、手前はぼかし＋暗い影絵で重ねる。中は何もしない
     bool on = false;        // 画面外へ描いていて、終わりに加工して重ねる
     int prev = -1;
     GimLookScope(const Gimmick& gim, float centerScreenY, int objLayer = LAYER_MID) : g(gim), cy(centerScreenY), layer(objLayer) {
@@ -4597,23 +4629,20 @@ struct GimLookScope {
             if (GraphFilterBlt(g_lookScrA, g_lookScrB, DX_GRAPH_FILTER_HSB, 0, hue, 0, br) == 0) src = g_lookScrB;
             else g_lookFilterOk = false; // 失敗したら加工なしで重ねるだけ（ゲームは止めない）
         }
-        // 手前の層：ぼかす（ガウスぼかし。色相・明るさの加工後の画面を、もう一方の作業画面へ）
-        if (layer == LAYER_FRONT && g_layerBlurOk) {
-            const int dst = (src == g_lookScrA) ? g_lookScrB : g_lookScrA;
-            if (GraphFilterBlt(src, dst, DX_GRAPH_FILTER_GAUSS, LAYER_BLUR_WIDTH, LAYER_BLUR_PARAM) == 0) src = dst;
-            else g_layerBlurOk = false;
-        }
+        // 奥・手前の層：ぼかす（色相・明るさの加工後の画面を、もう一方の作業画面へ）
+        src = LayerLookBlur(src, (src == g_lookScrA) ? g_lookScrB : g_lookScrA, layer);
         SetDrawScreen(prev);
-        int alpha255 = GimmickLookAlpha255(g.lookAlpha);
-        if (layer == LAYER_BACK && alpha255 > LAYER_GHOST_ALPHA) alpha255 = LAYER_GHOST_ALPHA; // 見た目の透明度とレイヤーの薄さは、薄いほうを採る
+        // 手前の層は暗い影絵で重ねる（見た目の透明度と影絵の濃さは、薄いほうを採る）
+        const int alpha255 = LayerLookOverlayBegin(layer, GimmickLookAlpha255(g.lookAlpha));
         SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, alpha255);
         if (g.lookFlipV) DrawExtendGraph(0, (int)(cy * 2.0f), g_lookW, (int)(cy * 2.0f) - g_lookH, src, TRUE);
         else             DrawGraph(0, 0, src, TRUE);
         SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+        LayerLookOverlayEnd();
     }
 };
 
-// 層ごとの見た目（奥＝半透明、手前＝ぼかし、中＝そのまま）で描くための範囲指定。ギミック以外の絵と、その物が出す文字・パーツをまとめて薄くする。
+// 層ごとの見た目（奥＝ぼかし、手前＝ぼかし＋影絵、中＝そのまま）で描くための範囲指定。ギミック以外の絵と、その物が出す文字・パーツをまとめて薄くする。
 // 中の層のときは何もしない（描画の経路が従来と同じ）。デストラクタで重ね戻すので、途中で continue しても必ず元の画面へ戻る。
 // 重ね方は GimLookScope と同じ乗算済みαブレンド（αつき画面を普通のαブレンドで重ねると、色が濃さの2乗で薄くなるため）。
 struct LayerGhostScope {
@@ -4626,16 +4655,13 @@ struct LayerGhostScope {
     }
     ~LayerGhostScope() {
         if (!on) return;
-        int src = g_lookScrA;
-        if (layer == LAYER_FRONT && g_layerBlurOk) {
-            if (GraphFilterBlt(g_lookScrA, g_lookScrB, DX_GRAPH_FILTER_GAUSS, LAYER_BLUR_WIDTH, LAYER_BLUR_PARAM) == 0) src = g_lookScrB;
-            else g_layerBlurOk = false;
-        }
+        // 奥はぼかしだけ、手前はぼかしてから暗い影絵で重ねる（LayerLookOf の「見え方の決まり」を参照）
+        const int src = LayerLookBlur(g_lookScrA, g_lookScrB, layer);
         SetDrawScreen(prev);
-        // 奥は半透明、手前はぼかした絵をそのまま重ねる
-        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, layer == LAYER_BACK ? LAYER_GHOST_ALPHA : 255);
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, LayerLookOverlayBegin(layer, 255));
         DrawGraph(0, 0, src, TRUE);
         SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+        LayerLookOverlayEnd();
     }
     LayerGhostScope(const LayerGhostScope&) = delete;
     LayerGhostScope& operator=(const LayerGhostScope&) = delete;
@@ -4645,11 +4671,9 @@ struct LayerGhostScope {
 // 透明度つきのゲーム画面へ描いていたため、濃さが2乗で薄まり、背景レイヤーの無いステージではほぼ消えていた
 // （色ロック足場のゴーストと同じ原因）。画像は「色に濃さを掛け済み」ではないので、PMA で直接描くこともできない。
 // そこで GimLookScope と同じく、いったん作業用の画面へ普通に描き、それを PMA_ALPHA で決めた濃さに重ねる。
-// 作業用の画面は専用（g_ghostScr）なので、外側で GimLookScope（見た目の編集・層の半透明）が動いていても壊さない。
+// 作業用の画面は専用（g_ghostScr）なので、外側で GimLookScope（見た目の編集・層のぼかし・影絵）が動いていても壊さない。
 // active=false のときは何もしない（そのまま普通に描く）。
 static int g_ghostScr = -1, g_ghostW = 0, g_ghostH = 0;
-// 遠景の当たり判定のあるタイルを、かすませる前に描いておく作業用の画面（DrawBackDeco が使う）
-static int g_backTileScr = -1, g_backTileW = 0, g_backTileH = 0;
 struct TranslucentScope {
     bool on = false;
     int prev = -1;
@@ -15194,7 +15218,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             if (!gim.isActive && !drawsGhostWhenInactive) continue;
 
             // 見た目の編集（色相・明るさ・透明度・上下反転）を受けているギミックは、このあとの描画を画面外へ逃がし、イテレーションの終わりに加工して重ねる
-            // 層ごとの見た目：プレイヤーの層から見て、奥は半透明、手前はぼかし、同じ層は普通
+            // 層ごとの見た目：プレイヤーの層から見て、奥はぼかし、手前はぼかし＋影絵、同じ層は普通
             GimLookScope lookScope(gim, gim.y + gim.spriteHeight * 0.5f - cameraY, LayerLookOf(gim.layer, player.layer));
 
             DrawPartsPass(gim.parts, cameraX, cameraY, true); // Feature: Composite Multi-Part Objects (Parts-M5) — zOrder<0のパーツを先に描画
@@ -15670,19 +15694,40 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 #undef DrawExtendGraph
 #undef DrawRotaGraph3
 
-        // ===== 遠景・近景のタイルの見え方（2026-12-03、案A「空気遠近法」）=====
-        // 以前は、別の層にいるときの遠景・近景のタイルをどちらも同じ薄さ（α110）で描いており、見分けがつかなかった。
-        // また近景は、プレイヤー・敵より先に描いていたので、プレイヤーの手前に見えなかった。いまは次のように描く：
-        //   遠景 … 遠くの物ほど空気でかすむ見え方。彩度を落とし、少し暗く青みを掛ける。
-        //           プレイヤーが奥の層にいる間は、かすみを弱く（乗れる足場なので、形をはっきり見せる。地形とは見分けがつく程度に残す）。
-        //           ほかの層にいる間は、強くかすませ、少し透かす（明るい背景なら空の色に溶けて、さらに遠くに見える）。
-        //   近景 … プレイヤー・敵・ギミックより後（手前）に描く。
-        //           プレイヤーが手前の層にいる間は本来の色で、右下へ落ちる影を付ける（乗れる足場であることと、手前にあることが分かる）。
-        //           ほかの層にいる間は、暗い半透明の影絵にする（後ろにいるプレイヤーが透けて見え、隠さない）。
-        //   当たり判定の無い飾りのタイルは、層に関係なく、遠景はうっすらかすませ、近景はそのまま描く。
-        //   地形タイルは、どの層の物にとっても床・壁なので、いつも本来の色で描く。
-        // 見本と決めた経緯は、比較ページ「遠景と近景の見え方」（案A）。
-        // 効果は、明るさと色味の掛け算（SetDrawBright）・彩度（GraphFilter の HSB）・半透明だけで、処理は軽い。
+        // ===== 遠景・地形・近景のタイルの見え方（2026-12-07 改め）=====
+        // 当たり判定のあるタイルは、配置物（敵・ギミック・アイテム）と同じ「見え方の決まり」で描く（LayerLookOf の説明を参照）。
+        // タイルの層は 遠景＝奥、地形＝中、近景＝手前。プレイヤーの層から見て
+        //   同じ層 … そのまま ／ 奥 … ぼかし ／ 手前 … ぼかし＋暗い影絵（少し透けて、うしろのプレイヤーが見える）
+        // 経緯：2026-12-03 に案A「空気遠近法」（遠景＝かすみ、近景＝影絵）にしたが、配置物は「奥＝半透明・手前＝ぼかし」のままで、
+        //       手前の物と奥の物の見え方が似ていて区別しにくい、という指摘を受け、タイルと配置物を同じ決まりにそろえた。
+        //   近景はプレイヤー・敵・ギミックより後（手前）に描く。プレイヤーが手前の層にいる間は本来の色で、右下へ落ちる影を付ける。
+        //   地形は、層ごとの地形を作ったステージ（StageHasLayerTerrain）でだけ層の見え方になる。それ以外のステージでは、
+        //   地形はどの層の物にとっても床なので、いつも本来の色で描く。プレイヤーが奥にいる間の地形は「手前」なので、近景と同じく後で描く。
+        //   当たり判定の無い飾りのタイルは、層に関係なく、遠景はうっすら寒色を掛け、近景はそのまま描く（ただの飾りなので、ぼかさない）。
+        // ぼかしは作業用の画面（g_lookScrA/B）へまとめて描いてから1回だけ掛ける（タイルの枚数によらず、層ごとに画面1枚ぶんの処理）。
+
+        // 描画 fn が描く物を、見え方 look（LayerLookOf の値）で描く。同じ層ならそのまま描く。
+        // 作業用の画面が作れない環境では、ぼかさず、手前なら暗い影絵（明るさの掛け算と濃さ）だけで描く（ゲームは止めない）。
+        auto DrawWithLayerLook = [&](int look, auto&& fn) {
+            if (look == LAYER_MID) { fn(); return; }
+            int prev = -1;
+            if (!LookScreenBegin(prev)) {
+                const int a = LayerLookOverlayBegin(look, 255);
+                SetDrawBlendMode(DX_BLENDMODE_ALPHA, a);
+                fn();
+                SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                LayerLookOverlayEnd();
+                return;
+            }
+            fn();
+            const int src = LayerLookBlur(g_lookScrA, g_lookScrB, look);
+            SetDrawScreen(prev);
+            // 作業用の画面の中身は「色に濃さを掛け済み」の形なので、PMA で重ねる（GimLookScope と同じ）
+            SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, LayerLookOverlayBegin(look, 255));
+            DrawGraph(0, 0, src, TRUE);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+            LayerLookOverlayEnd();
+        };
 
         // 画面に入っている飾りの層のタイルを1つずつ、fn(タイル番号, 画面のx, 画面のy) へ渡す
         auto ForEachDecoTile = [&](const std::vector<std::vector<int>>& m, auto&& fn) {
@@ -15705,79 +15750,54 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 tileDefs[tid].srcX, tileDefs[tid].srcY, tileDefs[tid].srcW, tileDefs[tid].srcH, tileDefs[tid].handle, TRUE);
         };
 
-        // 遠景：かすませて描く
+        // 遠景：プレイヤーが奥にいる間はそのまま、ほかの層にいる間はぼかす（奥の層の物の見え方）
         auto DrawBackDeco = [&]() {
             const auto& m = stages[currentStageIdx].decoMapBack;
-            const bool here = (player.layer == LAYER_BACK);
             // 飾りのタイル：うっすら寒色を掛けるだけ（そのまま描く）
             SetDrawBright(230, 235, 250);
             ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
             SetDrawBright(255, 255, 255);
-            // 当たり判定のあるタイル：作業用の画面へ普通に描き、彩度を落としてから、色味と濃さを掛けて重ねる
+            // 当たり判定のあるタイル：奥の層の物として描く。1枚も無ければ作業用の画面も使わない
             bool any = false;
             ForEachDecoTile(m, [&](int tid, int, int) { if (tileDefs[tid].isCollidable) any = true; });
             if (!any) return;
-            const int sat = here ? -64 : -166;                 // 彩度を落とす量（-255 で白黒）
-            const int br = here ? 235 : 168, bg = here ? 240 : 179, bb = here ? 255 : 204; // 色味（青みを残して暗く）
-            const int alpha = here ? 255 : 204;                // ほかの層にいる間は、少し透かす
-            int prev = GetDrawScreen();
-            int w = 0, h = 0;
-            GetDrawScreenSize(&w, &h);
-            if (g_backTileScr < 0 || w != g_backTileW || h != g_backTileH) {
-                if (g_backTileScr >= 0) DeleteGraph(g_backTileScr);
-                g_backTileScr = MakeScreen(w, h, TRUE);
-                g_backTileW = w; g_backTileH = h;
-            }
-            if (g_backTileScr < 0) {
-                // 作業用の画面が作れないときは、彩度は落とさず、色味と濃さだけで描く（ゲームは止めない）
-                SetDrawBright(br, bg, bb); SetDrawBlendMode(DX_BLENDMODE_ALPHA, alpha);
+            DrawWithLayerLook(LayerLookOf(LAYER_BACK, player.layer), [&]() {
                 ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
-                SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255);
-                return;
-            }
-            SetDrawScreen(g_backTileScr);
-            ClearDrawScreen();
-            ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
-            SetDrawScreen(prev);
-            GraphFilter(g_backTileScr, DX_GRAPH_FILTER_HSB, 0, 0, sat, 0);
-            // 作業用の画面の中身は「色に濃さを掛け済み」の形なので、PMA で重ねる（GimLookScope と同じ）
-            SetDrawBright(br, bg, bb);
-            SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, alpha);
-            DrawGraph(0, 0, g_backTileScr, TRUE);
-            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-            SetDrawBright(255, 255, 255);
+            });
         };
 
-        // 近景：プレイヤーの手前の層にいる間は影つきで、ほかの層にいる間は影絵で描く（プレイヤー・敵の描画のあとで呼ぶ）
+        // 近景：プレイヤーが手前にいる間は影つきの本来の色で、ほかの層にいる間はぼかし＋暗い影絵で描く（プレイヤー・敵の描画のあとで呼ぶ）
         auto DrawFrontDeco = [&]() {
             const auto& m = stages[currentStageIdx].decoMapFront;
-            const bool here = (player.layer == LAYER_FRONT);
-            if (here) {
-                // 奥へ落ちる影：同じ形を右下へずらし、ほぼ黒・濃さ 115/255 で先に描く
+            const int look = LayerLookOf(LAYER_FRONT, player.layer);
+            // 飾りのタイル：そのまま描く
+            ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
+            bool any = false;
+            ForEachDecoTile(m, [&](int tid, int, int) { if (tileDefs[tid].isCollidable) any = true; });
+            if (!any) return;
+            if (look == LAYER_MID) {
+                // 奥へ落ちる影：同じ形を右下へずらし、ほぼ黒・濃さ 115/255 で先に描く（乗れる足場であることと、手前にあることが分かる）
                 SetDrawBright(8, 10, 16);
                 SetDrawBlendMode(DX_BLENDMODE_ALPHA, 115);
                 ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x + 6, y + 6); });
                 SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
                 SetDrawBright(255, 255, 255);
             }
-            ForEachDecoTile(m, [&](int tid, int x, int y) {
-                const bool shade = tileDefs[tid].isCollidable && !here;
-                if (shade) { SetDrawBright(41, 43, 56); SetDrawBlendMode(DX_BLENDMODE_ALPHA, 158); } // 暗い影絵、濃さ 158/255
-                DrawDecoTileAt(tid, x, y);
-                if (shade) { SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255); }
+            DrawWithLayerLook(look, [&]() {
+                ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
             });
         };
 
         // 遠景の描画（地形より奥）
         DrawBackDeco();
 
-        // タイルマップの描画（可変サイズ対応）
-        // 層ごとの地形を作ったステージで、プレイヤーが奥・手前にいる間は、地形（中の層の床・壁）を半透明で描く。
-        // そのとき地形はプレイヤーにとって通り抜けられる（LayerMapSolid）ので、「今は踏めない」ことを見た目で分かるようにする。
-        // 作業用の画面へ普通に描いてから、濃さ 120/255 で重ねる（TranslucentScope の説明を参照）。
-        // スコープはこの描画ブロックの終わりで閉じ、次の近景・物の描画には効かない。
-        {
-        TranslucentScope mapGhost(!LayerMapSolid(player.layer, tileDefs), 120);
+        // タイルマップ（地形）の描画（可変サイズ対応）
+        // 層ごとの地形を作ったステージでは、地形は中の層の床・壁なので、プレイヤーの層から見た見え方で描く
+        // （プレイヤーが手前にいる間は「奥」＝ぼかし、奥にいる間は「手前」＝ぼかし＋影絵）。
+        // そのとき地形はプレイヤーにとって通り抜けられる（LayerMapSolid）ので、「今は踏めない」ことが見た目でも分かる。
+        // 手前に見えるとき（プレイヤーが奥）は、近景と同じくプレイヤー・敵より後で描く（DrawFrontDeco の呼び出しの直前）。
+        const int mapLook = StageHasLayerTerrain(tileDefs) ? LayerLookOf(LAYER_MID, player.layer) : LAYER_MID;
+        auto DrawMapTiles = [&]() {
         const auto& currentMap = stages[currentStageIdx].map;
         int mapRowCount = (int)currentMap.size();
         int mapColCount = mapRowCount > 0 ? (int)currentMap[0].size() : 0;
@@ -15811,7 +15831,9 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 }
             }
         }
-        } // 地形の半透明（mapGhost）はここまで
+        }; // DrawMapTiles はここまで
+        // 奥・同じ層に見えるときは、ここ（物より先）で描く。手前に見えるときは、プレイヤーを描いたあとで描く
+        if (mapLook != LAYER_FRONT) DrawWithLayerLook(mapLook, DrawMapTiles);
 
         // 近景（前面）は、プレイヤー・敵より手前に見えるよう、プレイヤーを描いたあとで描く（DrawFrontDeco の呼び出しを参照）
 
@@ -15848,7 +15870,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // アイテムの描画（assetIdごとのスプライトがあればそれを使い、無ければcoinHandleにフォールバック）
         for (const auto& item : items) {
             if (item.isActive && !item.isCollected) {
-                LayerGhostScope itemGhost(LayerLookOf(item.layer, player.layer)); // 層ごとの見た目（プレイヤーから見て奥＝半透明、手前＝ぼかし）。敵と同じ決まり
+                LayerGhostScope itemGhost(LayerLookOf(item.layer, player.layer)); // 層ごとの見た目（プレイヤーから見て奥＝ぼかし、手前＝ぼかし＋影絵）。敵と同じ決まり
                 DrawPartsPass(item.parts, cameraX, cameraY, true); // Feature: Composite Multi-Part Objects (Parts-M5)
                 int icx = (int)(item.x - cameraX);
                 int icy = (int)(item.y - cameraY);
@@ -15878,7 +15900,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 敵の描画
         for (const auto& enemy : enemies) {
             if (enemy.isActive) {
-                // 層ごとの見た目（プレイヤーから見て奥＝半透明、手前＝ぼかし）。この反復の描画をまとめて加工する
+                // 層ごとの見た目（プレイヤーから見て奥＝ぼかし、手前＝ぼかし＋影絵）。この反復の描画をまとめて加工する
                 LayerGhostScope enemyGhost(LayerLookOf(enemy.layer, player.layer));
                 // 敵の動き大幅改良プラン Phase 1-A: FALLER(どっすん)の落下予兆テレグラフ。
                 // 溜めフェーズ(auxState==1かつcustomTimer>0)の間、影を徐々に濃く・大きく表示して
@@ -16031,6 +16053,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
         // 近景（前面）のタイル：プレイヤー・敵・ギミックより手前に描く。
         // プレイヤーの頭の上の文字（層・HP）や、選択枠・つまみは、このあとに描くので、近景に隠れない。
+        // プレイヤーが奥にいる間は、地形（中の層）も手前に見えるので、ここでぼかし＋影絵で描く（近景よりは奥なので先に描く）。
+        if (mapLook == LAYER_FRONT) DrawWithLayerLook(mapLook, DrawMapTiles);
         DrawFrontDeco();
         
         if (isDebugDrawMode) {
@@ -16394,11 +16418,15 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 float bulletAngle = atan2f(bullets[i].vy, bullets[i].vx);
                 // Feature: 編集リアクション — 撃った敵の大きさを弾の見た目にも反映する
                 float bulletFit = ComputeFitScale(bullets[i].handle, (float)BULLET_DRAW_SIZE, (float)BULLET_DRAW_SIZE) * bullets[i].scale;
-                // プレイヤーから見て奥の層の弾は半透明で描く
-                const bool bulletGhost = (LayerLookOf(bullets[i].layer, player.layer) == LAYER_BACK); // 弾は奥だけ半透明（ぼかしは数が多く重いので手前でも普通に描く）
-                if (bulletGhost) SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_GHOST_ALPHA);
+                // プレイヤーから見て別の層の弾の見え方。
+                // 弾は数が多く、1発ずつ画面全体をぼかすと重いので、ぼかしは使わず軽い代わりで描く：
+                //   奥 … 半透明（LAYER_GHOST_ALPHA）
+                //   手前 … 暗い影絵（配置物・タイルの手前と同じ色と濃さ。明るさの掛け算だけなので軽い）
+                const int bulletLook = LayerLookOf(bullets[i].layer, player.layer);
+                if (bulletLook == LAYER_BACK) SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_GHOST_ALPHA);
+                else if (bulletLook == LAYER_FRONT) { SetDrawBright(LAYER_SIL_R, LAYER_SIL_G, LAYER_SIL_B); SetDrawBlendMode(DX_BLENDMODE_ALPHA, LAYER_SIL_ALPHA); }
                 DrawRotaGraph(bcx, bcy, bulletFit, bulletAngle, bullets[i].handle, TRUE);
-                if (bulletGhost) SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                if (bulletLook != LAYER_MID) { SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0); SetDrawBright(255, 255, 255); }
             }
         }
 
