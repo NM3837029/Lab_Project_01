@@ -4562,7 +4562,73 @@ static bool g_layerBlurOk = true;
 // 以前は「奥＝半透明、手前＝ぼかし」だったが、手前のブロック・配置物が奥の物と似て見えて区別しにくい、という指摘を受けて改めた。
 // 奥と手前のどちらにも「ぼかし」を使い、手前だけを暗い影絵にすることで、ひと目で「前をさえぎっている物」と分かるようにする。
 // 配置物（敵・ギミック・アイテム：LayerGhostScope / GimLookScope）とタイル（遠景・地形・近景）は同じ決まりで描く。
+// ===== 本物の奥行き（2026-12-07 追加。ユーザー依頼「奥と手前を、本物の奥行き・手前の表現に似せたい」）=====
+// 層を「同じ大きさの絵を色・ぼかしで描き分けて重ねる」のをやめ、カメラから違う距離に立っている板として描く。
+// 案の比較画面でユーザーが「おすすめ（①〜⑥すべて、暗い影絵はやめる）」を選んだ。
+//   ① 遠近 … 層ごとに、画面の消失点（DEPTH_PIVOT_X/Y）を中心にして拡大・縮小する。奥の層は小さく、手前の層は大きく見え、
+//            カメラが横へ動くと、奥はゆっくり・手前は速く流れる（視差。消失点のまわりで縮めるだけで自然にそうなる）。
+//            プレイヤーのいる層はいつも等倍なので、操作の感触・見えている足場の位置は今までと変わらない。
+//   ② 厚み … （2026-12-08 にやめた。下の「平らな絵の重なり」を参照）
+//   ③ 空気 … 奥の層ほど空気の青み（LAYER_AIR_*）を強く掛ける。
+//   ④ ぼかし … ピントはプレイヤーの層に合っているとして、離れた層ほど強くぼかす。
+//   ⑤ 影 … 層ごとに、その層の物の影を、その奥にある物（地形・奥の層）へ右下へずらして落とす。空（背景）には落ちない。
+//   ⑥ 透かし … プレイヤーより手前の層は、プレイヤーのまわりだけ薄くして、うしろのプレイヤーが隠れないようにする。
+// 当たり判定・座標はまったく変えない（描くときに拡大縮小するだけ）。マウスでの選択・つまみ・ドラッグは、
+// 物の層ごとに座標を逆算して合わせる（DepthWorldForLayer）。
+// 描き方の流れは「世界の描画」の入口（DepthBeginFrame）と出口（DepthComposite）を参照。
+// ----- 2026-12-08 平らな絵の重なりへ変更（ユーザー指摘「3Dみたいな感じではなく、2Dのものが何層もあるみたいな表現にしたい」）-----
+// 前日の版は、タイルに側面を付け、層ごとの地形が無いステージの地形を「奥から手前までつながった厚い板」として描いていたため、
+// 地面の上面・壁の側面が見えて、3Dの立体物に見えた。これをやめ、各層を「厚みの無い1枚の絵（切り絵・書き割り）」として重ねる。
+//   ・タイルにも地形にも厚みを付けない（側面・上面は描かない）。
+//   ・層ごとの地形を作っていないステージでは、共通の地形の絵を「使っている層それぞれ」へ同じ絵として写す
+//     （中の層・プレイヤーの層・何か物がある層）。奥の層の物は奥の層に写した地面の上に立って見え、地面は層の数だけ重なった書き割りになる。
+//     物の無い層には写さないので、層を使っていないふつうのステージは今までどおりの1枚の絵に見える。
+//   ・①遠近（大きさと視差）・③空気・④ぼかし・⑤影（1枚の絵がうしろの絵へ落とす影）・⑥透かしは残す。
+struct DepthView {
+    bool on = false;       // このフレームは奥行きつきで描いた（次のフレームの入力の座標変換も、これを見る）
+    bool drawing = false;  // 世界を層ごとの作業画面へ描いている最中。この間は物ごとのぼかし・影絵（LayerLookOf）を使わない
+    float zc = 0.0f;       // ピントの合っている奥行き（＝カメラの前後の位置）。プレイヤーの層へ毎フレーム少しずつ寄る
+                           // （層を移ると、カメラが前後へ滑らかに動いて、移った先の層が等倍になる）
+    float pickCamX = 0.0f, pickCamY = 0.0f; // マウスをワールド座標へ直したときのカメラ（入力の処理で毎フレーム記録）。
+                                            // 世界の描画の最中はカメラが余白ぶんずれているので、描画の中のホバー判定もこちらを使う
+    int focus = 99;        // レイヤーパネルの行にマウスが乗っている層（-1/0/1）。その層だけくっきり残し、ほかの層を薄く重ねる。
+                           // 99 ＝ どの行にも乗っていない（ふだんどおり）。入力処理が毎フレーム決める
+};
+static DepthView g_depth;
+// 層1つぶんの遠近の強さ。ピントの層から1つ奥の層は 1/(1+K) 倍（約0.88倍）、1つ手前は 1/(1-K) 倍（約1.16倍）に見える。
+// 大きくするほど層どうしのずれ（視差）が大きくなるが、手前の層が画面を大きくふさぐ。
+static const float DEPTH_K = 0.14f;
+// 消失点（640x480 の画面上の位置）。横は真ん中、縦は少し上。
+// 目の高さを画面の真ん中より少し上に置くと、ふだん画面の下半分にある地面のうち、奥の層の絵の地面が中の層の地面の少し上へ
+// ずれて顔を出すので、絵が何枚も重なっていることが分かりやすい。
+static const float DEPTH_PIVOT_X = SCREEN_WIDTH * 0.5f;
+static const float DEPTH_PIVOT_Y = SCREEN_HEIGHT * 0.42f;
+// 奥行き z（-1=奥、0=中、1=手前。小数も可）にある物が、今のピントで何倍に見えるか。
+// カメラからの距離を「1 - K×(z - ピント)」と見立てた透視の式。分母が小さくなりすぎないよう下限を付ける（壊れた値で巨大化しないため）。
+static inline float DepthScaleAt(float z) {
+    float den = 1.0f - DEPTH_K * (z - g_depth.zc);
+    if (den < 0.35f) den = 0.35f;
+    return 1.0f / den;
+}
+// プレイヤーの層の目盛りで測ったマウスのワールド座標 (wx,wy) を、層 layer の物と比べるための座標へ直す。
+// 層 layer の物は、消失点のまわりに s 倍で描かれているので、「消失点からの距離」を s で割れば、その層での座標になる。
+// camX/camY は今のカメラ（画面の左上のワールド座標）。奥行きを使っていないフレームは、そのまま返す。
+static inline void DepthWorldForLayer(int layer, float camX, float camY, float wx, float wy, float& lx, float& ly) {
+    if (!g_depth.on) { lx = wx; ly = wy; return; }
+    const float s = DepthScaleAt((float)layer);
+    const float px = camX + DEPTH_PIVOT_X, py = camY + DEPTH_PIVOT_Y;
+    lx = px + (wx - px) / s;
+    ly = py + (wy - py) / s;
+}
+// 層 layer の物を、マウスで動かしたときの「1px あたりの移動量」。小さく見える奥の層の物は、指の動きより多く動かさないと指に付いてこない。
+static inline float DepthDragMul(int layer) {
+    return g_depth.on ? 1.0f / DepthScaleAt((float)layer) : 1.0f;
+}
+
 static inline int LayerLookOf(int objLayer, int playerLayer) {
+    // 奥行きつきで描いている最中は、層ごとの見え方（ぼかし・空気・影）を層の絵全体へまとめて掛けるので、
+    // 物ごとには何もしない（「同じ層」と答える）。奥行きを使えないフレーム（ズームアウト中など）は従来の見え方。
+    if (g_depth.drawing) return LAYER_MID;
     return objLayer > playerLayer ? LAYER_FRONT : (objLayer < playerLayer ? LAYER_BACK : LAYER_MID);
 }
 static const int LAYER_BLUR_WIDTH = 16;        // ガウスぼかしの範囲（8/16/32）。広げると重くなるので 16 のまま
@@ -4711,6 +4777,311 @@ struct TranslucentScope {
     TranslucentScope(const TranslucentScope&) = delete;
     TranslucentScope& operator=(const TranslucentScope&) = delete;
 };
+
+// ===== 本物の奥行き：層ごとの作業画面と、重ね合わせ（DepthView の説明の続き）=====
+// 世界の描画の間、物は自分の層の作業画面へ描かれる（DepthTo）。描き終えたら DepthComposite が、
+// 奥から順に「ぼかし → 拡大縮小 → 空気の色 → 影 → 透かし」を掛けて、ゲーム画面へ重ねる。各層は厚みの無い1枚の絵。
+// 作業画面の大きさは「画面＋余白」。奥の層は縮めて描くので、画面の外側まで描いておかないと、縮めたときに縁に隙間ができる。
+// 種類：
+//   DK_TILE … 当たり判定のあるタイル（層ごとの地形・遠景/近景の足場）。物より奥に重ねる
+//   DK_OBJ  … それ以外の物（敵・ギミック・アイテム・弾・飾りのタイル・プレイヤーなど）
+//   DK_OVL  … 編集の選択枠・つまみ・結果プレビュー（ぼかさず色も掛けないが、層と同じ倍率で重ねて、物とずれないようにする）
+//   DK_SLAB … 全層共通の地形（層ごとの地形を作っていないステージの地形）。1枚だけ描いておき、重ねるときに
+//             「使っている層」それぞれの絵のいちばん奥へ同じ絵を写す（どの層の物も、自分の層に写った地面の上に立って見える）。
+//             層の枠は「中」だけ使う。
+enum { DK_TILE = 0, DK_OBJ = 1, DK_OVL = 2, DK_SLAB = 3, DK_KINDS = 4 };
+// 作業画面の余白。いちばん縮む場合（手前の層にいて、奥の層を見る＝約0.78倍）でも、縮めた絵の縁が画面に入らない幅
+static const int DEPTH_MARGIN_X = 120, DEPTH_MARGIN_Y = 100;
+static const int DEPTH_SHADOW_ALPHA = 100;    // 影の濃さ（0〜255）
+static const float DEPTH_SHADOW_DX = 10.0f, DEPTH_SHADOW_DY = 8.0f; // 影のずれ（光は左上の手前から来る見立て）
+static const int DEPTH_SHADOW_BLUR = 300;     // 影のぼかし（100 で約1px）
+static const float DEPTH_HOLE_RADIUS = 76.0f; // 透かしの丸の半径（等倍のとき）
+static const int DEPTH_HOLE_MIN_A = 80;       // 透かしの丸の中心の濃さ（0〜255。80＝約3割だけ残す）
+struct DepthScreens {
+    bool inited = false;                    // 下のハンドルを -1 で埋めたか
+    int w = 0, h = 0;                       // 作業画面の大きさ（画面＋余白×2）
+    int scr[DK_KINDS][3];                   // [種類][層+1]
+    bool used[DK_KINDS][3];                 // このフレームに何か描いたか（描いていない画面は、消す・重ねる手間を省く）
+    int comp = -1, compB = -1;              // 1つの層を組み立てる画面と、そのぼかしの出力先（作業画面と同じ大きさ）
+    int world = -1, world2 = -1;            // 640x480。地形と層を奥から順に積み上げる（背景は入れない＝影が空に落ちない）
+    int lay = -1, lay2 = -1;                // 640x480。拡大縮小して空気の色を掛けた1つの層（lay2 は透かしの出力先）
+    int shadow = -1;                        // 640x480。影の濃さ（白＝影なし、灰色＝影）
+    int hole = -1;                          // 640x480。透かしの濃さ（不透明＝そのまま、薄い＝透ける）
+    int holeImg = -1;                       // 透かしの丸の絵（濃さ用：色も濃さも「残す割合」。中心が薄く、外へ向かって不透明になる）
+    int holeImgRGB = -1;                    // 透かしの丸の絵（色用：濃さは不透明のまま、色の明るさが「残す割合」の灰色）
+    bool ready = false;                     // 画面がそろっている
+    bool failed = false;                    // 作れなかった（以後は試さず、従来の見え方で描く。ゲームは止めない）
+    bool shadowOk = true, holeOk = true;    // 影・透かしの画像合成が使えるか（失敗したら、その効果だけ以後は省く）
+    bool slabIn[3] = {};                    // このフレームに、共通の地形の絵を写した層（レイヤーパネルの縮小画面も同じ組み立てにするため）
+    float focusLX = 0.0f, focusLY = 0.0f;   // プレイヤーの中心（作業画面の座標）。レイヤーパネルの縮小画面は、ここを中心に切り取る
+};
+static DepthScreens g_dscr;
+
+// 透かしの丸の絵を作る。中心から半径の45%までは DEPTH_HOLE_MIN_A、そこから縁へ向かってなめらかに 255 になる「残す割合」の丸。
+// opaque=false … 色も濃さも残す割合（濃さへの掛け算に使う）
+// opaque=true  … 濃さは不透明のまま、色だけが残す割合の灰色（色への掛け算に使う。濃さが薄いと掛け算の効き方が変わるため分ける）
+static int DepthMakeHoleImage(bool opaque) {
+    const int N = 128;
+    const int si = MakeARGB8ColorSoftImage(N, N);
+    if (si < 0) return -1;
+    for (int y = 0; y < N; y++) {
+        for (int x = 0; x < N; x++) {
+            const float dx = ((float)x + 0.5f) / (float)N * 2.0f - 1.0f;
+            const float dy = ((float)y + 0.5f) / (float)N * 2.0f - 1.0f;
+            const float r = sqrtf(dx * dx + dy * dy);
+            float t = (r - 0.45f) / 0.5f;       // 0.45〜0.95 の間で 0→1
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            t = t * t * (3.0f - 2.0f * t);      // なめらかにつなぐ（端で急に変わらない）
+            const int a = DEPTH_HOLE_MIN_A + (int)((255 - DEPTH_HOLE_MIN_A) * t);
+            DrawPixelSoftImage(si, x, y, a, a, a, opaque ? 255 : a);
+        }
+    }
+    const int g = CreateGraphFromSoftImage(si);
+    DeleteSoftImage(si);
+    return g;
+}
+
+// 作業画面をそろえる（描き先の大きさ canvasW x canvasH に余白を足した大きさ）。大きさが変わったときだけ作り直す。
+static bool DepthEnsureScreens(int canvasW, int canvasH) {
+    if (g_dscr.failed) return false;
+    if (!g_dscr.inited) {
+        for (int k = 0; k < DK_KINDS; k++) for (int l = 0; l < 3; l++) { g_dscr.scr[k][l] = -1; g_dscr.used[k][l] = false; }
+        g_dscr.inited = true;
+    }
+    const int w = canvasW + DEPTH_MARGIN_X * 2, h = canvasH + DEPTH_MARGIN_Y * 2;
+    if (g_dscr.ready && g_dscr.w == w && g_dscr.h == h) return true;
+    auto remake = [](int& hnd, int ww, int hh) -> bool {
+        if (hnd >= 0) DeleteGraph(hnd);
+        hnd = MakeScreen(ww, hh, TRUE);
+        return hnd >= 0;
+    };
+    bool ok = true;
+    for (int k = 0; k < DK_KINDS; k++) {
+        for (int l = 0; l < 3; l++) {
+            if (k == DK_SLAB && l != 1) continue; // 共通の地形は「中」の枠だけ
+            ok = remake(g_dscr.scr[k][l], w, h) && ok;
+        }
+    }
+    ok = remake(g_dscr.comp, w, h) && ok;
+    ok = remake(g_dscr.compB, w, h) && ok;
+    ok = remake(g_dscr.world, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    ok = remake(g_dscr.world2, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    ok = remake(g_dscr.lay, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    ok = remake(g_dscr.lay2, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    ok = remake(g_dscr.shadow, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    ok = remake(g_dscr.hole, SCREEN_WIDTH, SCREEN_HEIGHT) && ok;
+    if (g_dscr.holeImg < 0) g_dscr.holeImg = DepthMakeHoleImage(false);
+    if (g_dscr.holeImgRGB < 0) g_dscr.holeImgRGB = DepthMakeHoleImage(true);
+    if (g_dscr.holeImg < 0 || g_dscr.holeImgRGB < 0) g_dscr.holeOk = false; // 丸が作れなくても、透かしを省くだけで続ける
+    if (!ok) {
+        Logger::Info("System", "Depth", "[Depth] work screens could not be created; falling back to the flat layer look");
+        g_dscr.failed = true;
+        g_dscr.ready = false;
+        return false;
+    }
+    g_dscr.w = w; g_dscr.h = h;
+    g_dscr.ready = true;
+    return true;
+}
+
+// 世界の描画の入口。ピントをプレイヤーの層へ寄せ、奥行きつきで描けるなら作業画面を用意して true を返す。
+// true のとき、描き先は「プレイヤーの層の物の画面」になっている（層を指定しないで描いた物は、プレイヤーと同じ層に描かれる）。
+// allowed=false（ズームアウト中など）のときは従来どおり1枚の画面へ描く（g_depth.on=false。見え方は物ごとのぼかし・影絵）。
+static bool DepthBeginFrame(int canvasW, int canvasH, int playerLayer, bool allowed) {
+    // ピント（カメラの前後の位置）を、プレイヤーの層へ毎フレーム2割ずつ寄せる。約0.25秒でほぼ追いつく。
+    const float target = (float)ClampLayer(playerLayer);
+    g_depth.zc += (target - g_depth.zc) * 0.2f;
+    if (fabsf(target - g_depth.zc) < 0.003f) g_depth.zc = target;
+    g_depth.on = false;
+    g_depth.drawing = false;
+    if (!allowed || !DepthEnsureScreens(canvasW, canvasH)) return false;
+    for (int k = 0; k < DK_KINDS; k++) for (int l = 0; l < 3; l++) g_dscr.used[k][l] = false;
+    g_depth.on = true;
+    g_depth.drawing = true;
+    const int li = ClampLayer(playerLayer) + 1;
+    SetDrawScreen(g_dscr.scr[DK_OBJ][li]);
+    ClearDrawScreen();
+    g_dscr.used[DK_OBJ][li] = true;
+    return true;
+}
+
+// 描き先を「層 layer の、種類 kind の作業画面」へ切り替える範囲指定。抜けるときに元の描き先へ戻す。
+// その画面へこのフレームで初めて描くときだけ、空にしてから描く。奥行きを使っていないフレームでは何もしない。
+// ギミックの見た目の加工（GimLookScope）や半透明（TranslucentScope）は「今の描き先」へ重ね戻すので、それらより先に置くこと。
+struct DepthTo {
+    int prev = -1;
+    bool on = false;
+    DepthTo(int layer, int kind) {
+        if (!g_depth.drawing) return;
+        const int li = (kind == DK_SLAB) ? 1 : ClampLayer(layer) + 1;
+        const int target = g_dscr.scr[kind][li];
+        if (target < 0) return;
+        prev = GetDrawScreen();
+        SetDrawScreen(target);
+        if (!g_dscr.used[kind][li]) { ClearDrawScreen(); g_dscr.used[kind][li] = true; }
+        on = true;
+    }
+    ~DepthTo() { if (on) SetDrawScreen(prev); }
+    DepthTo(const DepthTo&) = delete;
+    DepthTo& operator=(const DepthTo&) = delete;
+};
+
+// 作業画面（余白つき）の絵を、消失点のまわりに s 倍して 640x480 の画面へ描くときの四隅
+static inline void DepthDestRect(float s, float& x1, float& y1, float& x2, float& y2) {
+    const float cx = (float)DEPTH_MARGIN_X + DEPTH_PIVOT_X, cy = (float)DEPTH_MARGIN_Y + DEPTH_PIVOT_Y; // 作業画面の中の消失点
+    x1 = DEPTH_PIVOT_X - cx * s;
+    y1 = DEPTH_PIVOT_Y - cy * s;
+    x2 = x1 + (float)g_dscr.w * s;
+    y2 = y1 + (float)g_dscr.h * s;
+}
+// ピントから d（層 − ピント）だけ離れた物に掛ける「空気の色」（明るさの掛け算）。
+// 奥（d<0）ほど、赤・緑を落として青みがかる。層1つ奥で従来の LAYER_AIR_*、2つ奥ではその倍。手前と同じ層は何もしない。
+static inline void DepthAirBright(float d, int& r, int& g, int& b) {
+    r = g = b = 255;
+    if (d > -0.02f) return;
+    float f = -d;
+    if (f > 2.0f) f = 2.0f;
+    r = 255 - (int)((255 - LAYER_AIR_R) * f);
+    g = 255 - (int)((255 - LAYER_AIR_G) * f);
+    b = 255 - (int)((255 - LAYER_AIR_B) * f);
+}
+// ピントから d だけ離れた層のぼかしの強さ（0＝ぼかさない）。層1つで従来と同じ強さ、2つ離れると1.5倍。手前は奥より強くぼける。
+static inline int DepthBlurParam(float d) {
+    float a = fabsf(d);
+    if (a < 0.12f) return 0; // ほぼピントが合っている（層を移った直後の短い間）
+    if (a > 2.0f) a = 2.0f;
+    const float base = (d > 0.0f) ? (float)LAYER_BLUR_PARAM_FRONT : (float)LAYER_BLUR_PARAM_BACK;
+    const float k = (a <= 1.0f) ? a : 1.0f + (a - 1.0f) * 0.5f;
+    return (int)(base * k);
+}
+
+// 世界の描画の出口。層ごとの作業画面を、奥から順に重ねて dst（背景を描き終えたゲーム画面）へ描く。
+// playerLX/LY … プレイヤーの中心（作業画面の座標）。透かしの丸の位置に使う。
+static void DepthComposite(int dst, float playerLX, float playerLY, int playerLayer) {
+    g_depth.drawing = false;
+    g_dscr.focusLX = playerLX; g_dscr.focusLY = playerLY;
+    const int SW = SCREEN_WIDTH, SH = SCREEN_HEIGHT;
+    const unsigned int white = GetColor(255, 255, 255);
+    float x1, y1, x2, y2;
+    SetDrawMode(DX_DRAWMODE_BILINEAR); // 拡大縮小がなめらかになるように（最後に既定の最近点へ戻す）
+
+    // 積み上げる画面を空にする
+    SetDrawScreen(g_dscr.world);
+    ClearDrawScreen();
+    bool worldHas = false;
+
+    // (1) 層ごとに、奥から順に（各層は厚みの無い1枚の絵）
+    const bool hasSlab = g_dscr.used[DK_SLAB][1];
+    for (int L = LAYER_BACK; L <= LAYER_FRONT; L++) {
+        const int li = L + 1;
+        const bool hasTile = g_dscr.used[DK_TILE][li], hasObj = g_dscr.used[DK_OBJ][li];
+        // 共通の地形を写すのは「使っている層」だけ：中の層・プレイヤーの層・何か物がある層。
+        // 物の無い層に地面だけ写すと、誰も立っていない地面の書き割りが重なって、画面がうるさくなるため。
+        const bool slabHere = hasSlab && (L == LAYER_MID || L == ClampLayer(playerLayer) || hasTile || hasObj);
+        g_dscr.slabIn[li] = slabHere;
+        if (!hasTile && !hasObj && !slabHere) continue; // この層には何も無い
+        const float d = (float)L - g_depth.zc; // ピントからの距離（奥が負、手前が正）
+        const float sL = DepthScaleAt((float)L);
+
+        // (1-1) 層の絵を組み立てる：共通の地形 → 層のタイル → 物（奥にある物から順に。どれも平らなまま重ねる）
+        SetDrawScreen(g_dscr.comp);
+        ClearDrawScreen();
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 255);
+        if (slabHere) DrawGraph(0, 0, g_dscr.scr[DK_SLAB][1], TRUE);
+        if (hasTile) DrawGraph(0, 0, g_dscr.scr[DK_TILE][li], TRUE);
+        if (hasObj) DrawGraph(0, 0, g_dscr.scr[DK_OBJ][li], TRUE);
+        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+
+        // (1-2) ぼかし（ピントの外ほど強く）
+        int src = g_dscr.comp;
+        const int bp = DepthBlurParam(d);
+        if (bp > 0 && g_layerBlurOk) {
+            if (GraphFilterBlt(g_dscr.comp, g_dscr.compB, DX_GRAPH_FILTER_GAUSS, LAYER_BLUR_WIDTH, bp) == 0) src = g_dscr.compB;
+            else g_layerBlurOk = false; // 失敗したら以後はぼかさない（ゲームは止めない）
+        }
+
+        // (1-3) 消失点のまわりに拡大縮小し、空気の色を掛けて、640x480 の1枚にする
+        SetDrawScreen(g_dscr.lay);
+        ClearDrawScreen();
+        int ar, ag, ab;
+        DepthAirBright(d, ar, ag, ab);
+        SetDrawBright(ar, ag, ab);
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 255);
+        DepthDestRect(sL, x1, y1, x2, y2);
+        DrawExtendGraphF(x1, y1, x2, y2, src, TRUE);
+        SetDrawBright(255, 255, 255);
+        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+        int layOut = g_dscr.lay;
+
+        // (1-4) 影：この層の形を右下へずらした灰色を作り、すでに積んだ物（地形・奥の層）の色へ掛け算する。
+        //       積んだ画面の濃さ（形）は変えないので、空（背景）には影が落ちない。自分自身には落とさない（自分を積む前に掛けるため）。
+        if (worldHas && g_dscr.shadowOk) {
+            SetDrawScreen(g_dscr.shadow);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+            DrawBox(0, 0, SW, SH, white, TRUE);           // 白＝影なし（不透明）
+            SetDrawBright(0, 0, 0);                       // 層の形を黒くして
+            SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, DEPTH_SHADOW_ALPHA); // 薄く重ねる
+            DrawGraphF(DEPTH_SHADOW_DX * sL, DEPTH_SHADOW_DY * sL, g_dscr.lay, TRUE);
+            SetDrawBright(255, 255, 255);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+            GraphFilter(g_dscr.shadow, DX_GRAPH_FILTER_GAUSS, 16, DEPTH_SHADOW_BLUR); // 影の縁をやわらかく
+            if (GraphBlendBlt(g_dscr.world, g_dscr.shadow, g_dscr.world2, 255, DX_GRAPH_BLEND_PMA_MULTIPLE) == 0) {
+                std::swap(g_dscr.world, g_dscr.world2); // 影を掛けた方を、これからの積み上げ先にする
+            } else {
+                g_dscr.shadowOk = false; // 合成が使えない環境：以後は影を省く
+            }
+        }
+
+        // (1-5) 透かし：プレイヤーより手前の層は、プレイヤーのまわりの丸だけ濃さを下げる（うしろのプレイヤーが見えるように）
+        if (d > 0.25f && g_dscr.holeOk) {
+            SetDrawScreen(g_dscr.hole);
+            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+            DrawBox(0, 0, SW, SH, white, TRUE);           // 不透明の白＝そのまま残す
+            const float sP = DepthScaleAt((float)playerLayer);
+            const float hx = DEPTH_PIVOT_X + (playerLX - ((float)DEPTH_MARGIN_X + DEPTH_PIVOT_X)) * sP;
+            const float hy = DEPTH_PIVOT_Y + (playerLY - ((float)DEPTH_MARGIN_Y + DEPTH_PIVOT_Y)) * sP;
+            const float hr = DEPTH_HOLE_RADIUS * sP;
+            DrawExtendGraphF(hx - hr, hy - hr, hx + hr, hy + hr, g_dscr.holeImgRGB, TRUE); // 何も混ぜずに丸を写す（色用）
+            // 濃さ用の丸は、影の画面を使い回して作る（影はこの層ではもう掛け終わっている）
+            SetDrawScreen(g_dscr.shadow);
+            DrawBox(0, 0, SW, SH, white, TRUE);
+            DrawExtendGraphF(hx - hr, hy - hr, hx + hr, hy + hr, g_dscr.holeImg, TRUE);
+            // 層の絵は「色に濃さを掛け済み」なので、薄くするには色と濃さの両方へ同じ値を掛ける必要がある。
+            // 濃さだけを下げる（A_ONLY だけ）と、色が残ったまま後ろが足されて、明るく浮いた見た目になった（実測）。
+            //   1回目：色（RGB）へ丸の値を掛ける（濃さはそのまま） → lay2
+            //   2回目：濃さ（A）へ丸の値を掛ける（色はそのまま）   → lay
+            if (GraphBlendBlt(g_dscr.lay, g_dscr.hole, g_dscr.lay2, 255, DX_GRAPH_BLEND_MULTIPLE) == 0
+                && GraphBlendBlt(g_dscr.lay2, g_dscr.shadow, g_dscr.lay, 255, DX_GRAPH_BLEND_MULTIPLE_A_ONLY) == 0) {
+                layOut = g_dscr.lay;
+            } else {
+                g_dscr.holeOk = false; // 合成が使えない環境：以後は透かしを省く
+            }
+        }
+
+        // (1-6) 積み上げる。レイヤーパネルの行にマウスが乗っている間は、その層以外を薄く重ねる（その層の物だけが目立つ）
+        SetDrawScreen(g_dscr.world);
+        const bool dimmed = (g_depth.focus >= LAYER_BACK && g_depth.focus <= LAYER_FRONT && g_depth.focus != L);
+        SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, dimmed ? 70 : 255);
+        DrawGraph(0, 0, layOut, TRUE);
+        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+        worldHas = true;
+    }
+
+    // (2) 背景を描き終えたゲーム画面へ、積み上げた世界を重ねる
+    SetDrawScreen(dst);
+    SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 255);
+    if (worldHas) DrawGraph(0, 0, g_dscr.world, TRUE);
+    // (3) 編集の選択枠・つまみ・プレビュー：その物の層と同じ倍率で、ぼかさず・色も掛けずに、いちばん上へ
+    for (int L = LAYER_BACK; L <= LAYER_FRONT; L++) {
+        if (!g_dscr.used[DK_OVL][L + 1]) continue;
+        DepthDestRect(DepthScaleAt((float)L), x1, y1, x2, y2);
+        DrawExtendGraphF(x1, y1, x2, y2, g_dscr.scr[DK_OVL][L + 1], TRUE);
+    }
+    SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+    SetDrawBright(255, 255, 255);
+    SetDrawMode(DX_DRAWMODE_NEAREST);
+}
 
 static inline bool GimBodyHidden(int h) { return h >= 0 && (h == g_hideBodyHandleA || h == g_hideBodyHandleB); }
 static inline int GimBodyDrawExtend(int x1, int y1, int x2, int y2, int h, int trans) {
@@ -5283,23 +5654,70 @@ bool UpdatePhysicsCollisions(float& x, float& y, float dx, float dy, float& vy, 
     return gridGrounded || gimGrounded;
 }
 
-// HUD の層カード（情報の小窓の下に並ぶ「奥・中・手前」の3つのボタン）の、画面上の位置の覚え書き。
-// 描くのは HUD の描画（DrawHudLayer）で、クリックを調べるのはそれより前の入力処理なので、
-// 描いたときの四角（ウィンドウ座標）をここへ残し、次のフレームの入力処理で「どのボタンの上で押したか」を調べる。
-//   visible … 前のフレームでカードを描いたか（編集モードでない・物の編集が使えないステージ・拡大表示などで描かれなければ false）
-//   x1..y2  … 3つのボタンそれぞれの左上と右下（0=奥 1=中 2=手前）。HUD の描画が拡大されていても、描いた実寸のまま入る
-struct HudLayerCards {
-    bool visible = false;
-    int x1[3] = {}, y1[3] = {}, x2[3] = {}, y2[3] = {};
-    // (mx,my) がどのボタンの上かを返す。どれの上でもなければ -1。カードが出ていなければ常に -1
-    int Hit(int mx, int my) const {
+// ===== レイヤーパネル（2026-12-08。ユーザー依頼「層の操作UIを、動画編集・画像編集ソフトのレイヤー操作に似せたい」）=====
+// 画像編集ソフトのレイヤー窓のようなパネル。比較画面の3案からユーザーが「A レイヤーパレット」を選んだ。
+// 置き場所：最初はゲーム画面の左上（情報の小窓の下）に浮かべたが、ユーザーから「位置がレイヤー操作のUIっぽくない。実在する配置に」と言われ、
+// Photoshop のように右のドックへ移した。右下の枠の見出しの行を「画面全体｜レイヤー」のタブにして、レイヤーのタブで枠いっぱいに出す
+// （右の列は「選んだ物」と「画面全体」で上下とも埋まっているため、パネルのタブで切り替える形にした。ユーザーが選んだ案）。
+//   ・行は上から 手前・中・奥（画像編集ソフトと同じく、上の行ほど手前に重なる）。
+//   ・各行：左端の色の帯（奥＝青紫、中＝灰、手前＝橙。Lab_Editor の層の札と同じ色）＋その層だけの縮小画面＋
+//           プレイヤーのいる層には青い丸＋選んでいる物がいる層には「つまみ」（白黒の点線の小さな四角）。
+//   ・文字は出さない（ユーザー指示「文字を最小限に」）。層の名前は、行にマウスを乗せている間だけ横に小さく出す。
+// 操作（入力処理の「レイヤーパネル」を参照）：
+//   ・行をクリック … プレイヤーがその層へ移る（Q/E と同じ EditPlayerLayerTo）
+//   ・つまみを別の行へドラッグ … 選んでいる物を、その層へ移す（動画編集ソフトでクリップを別のトラックへ移すのと同じ。EditLayerTo）
+//   ・下の ▲▼ … Q/E と同じく1段ずつ
+//   ・行にマウスを乗せる … その層だけをくっきり残し、ほかの層を薄くする（どの物がその層にいるかが分かる。g_depth.focus）
+// 描くのは右パネルの描画で、クリックを調べるのはそれより前の入力処理なので、
+// 描いたときの四角（ウィンドウ座標）をここへ残し、次のフレームの入力処理で「どこの上で押したか」を調べる。
+// 配列の添え字は「層＋1」（0=奥 1=中 2=手前）。
+struct LayerPanel {
+    bool visible = false;                                   // 前のフレームでパネルを描いたか（描かなければどこにも当たらない）
+    int px1 = 0, py1 = 0, px2 = 0, py2 = 0;                 // パネル全体（この中で押したクリックは、背後の物の選択へ回さない）
+    int rx1[3] = {}, ry1[3] = {}, rx2[3] = {}, ry2[3] = {}; // 行
+    bool chipOn[3] = {};                                    // つまみを描いたか
+    int cx1[3] = {}, cy1[3] = {}, cx2[3] = {}, cy2[3] = {}; // つまみ
+    int sx1[2] = {}, sy1[2] = {}, sx2[2] = {}, sy2[2] = {}; // ▼（0=奥へ）と ▲（1=手前へ）のボタン
+    // 入力処理が決める状態（描画はこれを見て、ホバー・ドラッグ中の見た目を変える）
+    int hoverRow = -1;      // マウスが乗っている行（-1=どれでもない）
+    bool dragging = false;  // つまみをつかんでいる
+    int dropRow = -1;       // つかんだまま乗っている行（離したらその層へ移す）
+
+    static bool In(int mx, int my, int x1, int y1, int x2, int y2) { return mx >= x1 && mx <= x2 && my >= y1 && my <= y2; }
+    bool InPanel(int mx, int my) const { return visible && In(mx, my, px1, py1, px2, py2); }
+    int RowHit(int mx, int my) const {
         if (!visible) return -1;
-        for (int i = 0; i < 3; i++)
-            if (mx >= x1[i] && mx <= x2[i] && my >= y1[i] && my <= y2[i]) return i;
+        for (int i = 0; i < 3; i++) if (In(mx, my, rx1[i], ry1[i], rx2[i], ry2[i])) return i;
         return -1;
     }
+    int ChipHit(int mx, int my) const {
+        if (!visible) return -1;
+        // つまみは小さいので、上下左右 3px 広めに当てる
+        for (int i = 0; i < 3; i++) if (chipOn[i] && In(mx, my, cx1[i] - 3, cy1[i] - 3, cx2[i] + 3, cy2[i] + 3)) return i;
+        return -1;
+    }
+    // ▼なら -1、▲なら +1、どちらでもなければ 0
+    int StepHit(int mx, int my) const {
+        if (!visible) return 0;
+        if (In(mx, my, sx1[0], sy1[0], sx2[0], sy2[0])) return -1;
+        if (In(mx, my, sx1[1], sy1[1], sx2[1], sy2[1])) return +1;
+        return 0;
+    }
 };
-static HudLayerCards g_hudLayerCards;
+static LayerPanel g_layerPanel;
+
+// 右下のドックのタブ。Photoshop のパネルのタブのように、枠の見出しの行に「画面全体」「レイヤー」の2つを並べる。
+// レイヤーのタブは、物の編集が使える編集モードのときだけ出す（出ていないときは、今までどおり見出し「画面全体」だけ）。
+enum { DOCK_GRADE = 0, DOCK_LAYER = 1 };
+static int g_dockTab = DOCK_GRADE;
+// ステージを始めたら true にし、次の入力処理で最初に開くタブを決める（画面エフェクトが封印されていて、
+// レイヤーを変えられるステージならレイヤー、それ以外は画面全体。ステージの設定は入力処理の時点でそろっているため、そこで決める）
+static bool g_dockTabPending = true;
+// タブの四角（ウィンドウ座標）。i=0 画面全体、i=1 レイヤー。右端の「リセット」ボタン（画面全体のタブで出る）には重ならない
+static inline ColorGrade::Rect DockTabRect(int i) {
+    const int x0 = ColorGrade::kSecInX1(WINDOW_WIDTH) - 2, tw = 76;
+    return { x0 + i * (tw + 2), ColorGrade::kHeadY - 2, x0 + i * (tw + 2) + tw, ColorGrade::kHeadY + ColorGrade::kHeadH + 2 };
+}
 
 // プログラムのエントリーポイント（Windowsアプリケーションのmain関数に相当）。
 // DxLib/ImGuiの初期化、アセット読み込み、全ステージデータの構築、そしてメインループの実行までを行う、
@@ -7027,11 +7445,39 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         return true;
     };
 
+    // 選んだ物（プレイヤー・敵・ギミック）全員を、層 target へ移す。レイヤーパネルの「つまみ」を別の行へドラッグしたときに使う。
+    // EditLayerCycle（円形メニューの「次の層へ」）と同じく、コストは反転と同じ額、取り消し(Ctrl+Z)で全額戻る。
+    // 全員がもう target にいるなら何もしない（コストも払わない）。タイムラインのカットは座標を持たないので対象にしない。
+    auto EditLayerTo = [&](int target) -> bool {
+        if (selectedPlayers.empty() && selectedEnemies.empty() && selectedGimmicks.empty()) return false;
+        if (!g_stageObjectOps.layer) { EditDeniedWhy("このステージではレイヤーを変えられません"); return false; }
+        const int next = ClampLayer(target);
+        bool anyMoves = false;
+        for (auto* p : selectedPlayers) if (p->layer != next) anyMoves = true;
+        for (auto* e : selectedEnemies) if (e->layer != next) anyMoves = true;
+        for (auto* g : selectedGimmicks) if (!g->isTimelineCut && g->layer != next) anyMoves = true;
+        if (!anyMoves) return false;
+        const float cost = currentEditCost.flatDirectionFlip;
+        if (editCost < cost) { EditDeniedCost(cost); return false; }
+        FlushWheelUndo();
+        std::vector<EditSnap> undoBefore; CaptureSelection(undoBefore);
+        editCost -= cost;
+        for (auto* p : selectedPlayers) p->layer = next;
+        for (auto* e : selectedEnemies) e->layer = next;
+        for (auto* g : selectedGimmicks) { if (!g->isTimelineCut) g->layer = next; }
+        SoundManager::Get().PlaySeExclusive("edit", gameConfig.editSe.flip);
+        PushUndo(undoBefore, cost, false);
+        NoteEditOp("layer");
+        char b[64]; sprintf_s(b, sizeof(b), "レイヤーを「%s」にしました", LayerName(next));
+        ShowEditToast(b, 1);
+        return true;
+    };
+
     // プレイヤー自身の層を、Q(奥へ)/E(手前へ)で1段ずつ動かす。端（奥・手前）では止まる。
     // 円形メニューの「レイヤー」（中→手前→奥→中と回る）と違い、押した向きへ確実に動く。
     // 選択状態には触れず、プレイヤーだけを対象にする。コスト・取り消し・効果音は EditLayerCycle と同じ。
     // 中身は「プレイヤーの層を target へ1回の操作で移す」EditPlayerLayerTo。
-    // HUD の層カード（奥・中・手前のボタン）をクリックしたときも同じ関数を通すので、
+    // HUD のレイヤーパネル（行のクリック・▼▲）を使ったときも同じ関数を通すので、
     // Q/E とクリックで、コスト・取り消し・効果音・トースト・「できた」の記録がそろう。
     // クリックで奥→手前のように2段とんでも、操作は1回ぶん（コストも1回ぶん、Ctrl+Z も1回で元へ戻る）。
     auto EditPlayerLayerTo = [&](int target) -> bool {
@@ -7219,6 +7665,18 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
     //   canScale … 右下の拡縮つまみを出すか（敵・プレイヤーのみ。ギミックは辺のつまみが既にある）
     //   canRotate … 回転つまみを出すか
     // 複数選択のときは false を返す（つまみは出さない。ホイール・キー・メニューで操作する）。
+    // 選択がちょうど1つのとき、その物の層（つまみの描画・つかむ判定を、その層の奥行きの倍率に合わせるため）。選択が無ければプレイヤーの層
+    auto SingleSelLayer = [&]() -> int {
+        if (!selectedPlayers.empty()) return selectedPlayers[0]->layer;
+        if (!selectedEnemies.empty()) return selectedEnemies[0]->layer;
+        if (!selectedGimmicks.empty()) return selectedGimmicks[0]->layer;
+        return player.layer;
+    };
+    // 本物の奥行き：プレイヤーの層の目盛りで測ったマウスのワールド座標 (wx,wy) を、層 layer の物と比べる座標へ直す（DepthWorldForLayer の包み）。
+    // 奥の層の物は小さく（消失点へ寄せて）描かれているので、見えている所をクリックしたら、その物に当たるようにする。
+    auto LayerMouse = [&](int layer, float wx, float wy, float& lx, float& ly) {
+        DepthWorldForLayer(layer, g_depth.pickCamX, g_depth.pickCamY, wx, wy, lx, ly);
+    };
     auto GetSingleEditHandleInfo = [&](EditBox& box, float& angle, bool& canScale, bool& canRotate) -> bool {
         canScale = false; canRotate = false;
         if (selectedPlayers.size() + selectedEnemies.size() + selectedGimmicks.size() != 1) return false;
@@ -7251,17 +7709,22 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
     // kind … 0=プレイヤー 1=敵 2=ギミック   idx … enemies / gimmicks の添字
     // ダブルクリックの「同じ物を2回押したか」の判定に使う。生ポインタではなく添字で覚えるのは、
     // gimmicks.push_back で配列が作り直されてもずれないようにするため。
+    // 本物の奥行き：物ごとに、その物の層の座標へマウスを直してから比べる（奥の層の物は小さく描かれているため。LayerMouse）。
     auto FindEditObjectAt = [&](float wx, float wy, int& kind, int& idx) -> bool {
+        float lx = wx, ly = wy;
+        LayerMouse(player.layer, wx, wy, lx, ly);
         EditBox pb = PlayerEditBox(player);
-        if (wx >= pb.x && wx <= pb.x + pb.w && wy >= pb.y && wy <= pb.y + pb.h) { kind = 0; idx = 0; return true; }
+        if (lx >= pb.x && lx <= pb.x + pb.w && ly >= pb.y && ly <= pb.y + pb.h) { kind = 0; idx = 0; return true; }
         for (int i = 0; i < (int)enemies.size(); i++) {
             if (!enemies[i].isActive) continue;
+            LayerMouse(enemies[i].layer, wx, wy, lx, ly);
             EditBox b = EnemyEditBox(enemies[i]);
-            if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) { kind = 1; idx = i; return true; }
+            if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h) { kind = 1; idx = i; return true; }
         }
         for (int i = 0; i < (int)gimmicks.size(); i++) {
             if (!gimmicks[i].isActive || gimmicks[i].isTimelineCut) continue;
-            if (GimmickHitTest(gimmicks[i], wx, wy)) { kind = 2; idx = i; return true; }
+            LayerMouse(gimmicks[i].layer, wx, wy, lx, ly);
+            if (GimmickHitTest(gimmicks[i], lx, ly)) { kind = 2; idx = i; return true; }
         }
         return false;
     };
@@ -7966,6 +8429,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         }
         cgUi.tab = 0;
         cgUi.drag = -1;
+        g_dockTabPending = true; // 右下のドックで最初に開くタブは、次の入力処理で決め直す（g_dockTabPending の説明を参照）
         stageClockFrames = 0;   // 時間表示はステージの始めから数え直す
         for (auto& gim : gimmicks) {
             gim.history.clear();
@@ -9121,6 +9585,15 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         GetMousePoint(&mx, &my);
         float gx = (float)mx, gy = (float)my;
         if (isEditMode) Screen_MouseToWorld((float)mx, (float)my, gx, gy);
+        // 本物の奥行き：このフレームのマウスのワールド座標は、このカメラで求めた（層ごとの座標へ直すときの消失点の位置に使う）
+        g_depth.pickCamX = cameraX; g_depth.pickCamY = cameraY;
+        // 層 layer の物と比べるためのマウスの座標（奥行きつきで描いていないフレームは gx/gy そのまま）。
+        // 物の当たり判定・つまみの判定・つまみのドラッグは、すべて「その物の層」の座標で比べる。
+        auto MouseX = [&](int layer) -> float { float lx, ly; DepthWorldForLayer(layer, g_depth.pickCamX, g_depth.pickCamY, gx, gy, lx, ly); return lx; };
+        auto MouseY = [&](int layer) -> float { float lx, ly; DepthWorldForLayer(layer, g_depth.pickCamX, g_depth.pickCamY, gx, gy, lx, ly); return ly; };
+        // 地形タイルを叩くときの層。層ごとの地形のステージでは地形は中の層。全層共通の地形は奥から手前までつながった板で、
+        // プレイヤーの層の奥行きの切り口がちょうど等倍（当たり判定どおりの位置）なので、プレイヤーの層で測る。
+        auto MapPickLayer = [&]() -> int { return StageHasLayerTerrain(tileDefs) ? LAYER_MID : player.layer; };
 
         // Feature: 編集コストゲージ — 各操作の「ステージ許可 or アイテム解禁」判定（このフレームの全キー処理の前に確定させる）
         bool rewindOpEnabled = IsEditToolEnabled(currentEditTools.rewindEnabled, unlockedEditTools.rewindEnabled);
@@ -9264,37 +9737,82 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             cgLastRawLeft = cgRawLeft;
             bool cgLocked = !screenEffectOpEnabled;
             if (cgLocked) ColorGrade::Reset(cgState); // 画面エフェクトが封印されているステージでは、値も残さない
-            // 拡大表示のあいだはパネルが無いので、操作も受け付けない
-            ColorGrade::PanelResult cgRes2 = bigView ? ColorGrade::PanelResult() : ColorGrade::Update(cgState, cgUi, cgIn, cgLocked, WINDOW_WIDTH);
+            // --- 右下のドックのタブ（画面全体｜レイヤー）---
+            // レイヤーのタブは、物の編集が使える編集モードのときだけ。使えないときは画面全体に戻す
+            const bool layerTabAvail = isEditMode && objectEditOpEnabled;
+            if (g_dockTabPending) {
+                g_dockTab = (layerTabAvail && cgLocked && g_stageObjectOps.layer) ? DOCK_LAYER : DOCK_GRADE;
+                g_dockTabPending = false;
+            }
+            if (!layerTabAvail) g_dockTab = DOCK_GRADE;
+            {
+                static bool tabHold = false;
+                if (cgIn.pressed && layerTabAvail && !bigView && !isShowingMessage && !menu.isOpen) {
+                    for (int ti = 0; ti < 2; ti++) {
+                        const ColorGrade::Rect tr = DockTabRect(ti);
+                        if (mx >= tr.x1 && mx <= tr.x2 && my >= tr.y1 && my <= tr.y2) {
+                            if (g_dockTab != ti) { g_dockTab = ti; cgUi.drag = -1; }
+                            tabHold = true;
+                        }
+                    }
+                }
+                if (!cgRawLeft) tabHold = false;
+                if (tabHold) { currentLeftClick = false; cgIn.down = false; cgIn.pressed = false; }
+            }
+            // 拡大表示のあいだはパネルが無いので、操作も受け付けない。レイヤーのタブを開いている間は、色の輪も隠れているので受け付けない
+            ColorGrade::PanelResult cgRes2 = (bigView || g_dockTab != DOCK_GRADE) ? ColorGrade::PanelResult()
+                                           : ColorGrade::Update(cgState, cgUi, cgIn, cgLocked, WINDOW_WIDTH);
             isColorDrag = cgRes2.dragging;
             if (cgRes2.consumed) { currentLeftClick = false; wheelRot = 0; }
             // ゲームの判定に使う色フィルタ（0=なし 1=赤 2=緑 3=青）は、色の輪の位置から求める
             playerColorFilter = ColorGrade::JudgeFilter(cgState);
         }
 
-        // ===== HUD の層カード（奥・中・手前のボタン）をクリックして、プレイヤーの層を選ぶ =====
-        // Q/E と同じ働きを、マウスでもできるようにする。押したボタンの層へ直接移る（奥→手前も1回で）。
-        // ボタンの位置は、前のフレームの HUD の描画が g_hudLayerCards に残したもの（描いていなければ当たらない）。
+        // ===== HUD のレイヤーパネル（LayerPanel の説明を参照）=====
+        // パネルの位置は、前のフレームの HUD の描画が g_layerPanel に残したもの（描いていなければ当たらない）。
         // 受け付けるのは Q/E と同じ条件（物の編集が使える・Ctrl を押していない・ドラッグ中/範囲選択中/円形メニュー表示中でない）。
-        // ボタンの上で押し始めたクリックは、離すまで背後の操作（物の選択・射撃など）へ回さない。
-        // 今いる層のボタンを押したときも、何も起こさずにクリックだけ使い切る（背後の物を選んでしまわないように）。
+        //   ・つまみの上で押す → つかむ。押したまま別の行の上で離すと、選んでいる物をその層へ移す（EditLayerTo）。行の外で離すと何もしない
+        //   ・▲▼ → プレイヤーを1段（Q/E と同じ）
+        //   ・行の上で押す → プレイヤーがその層へ移る（今いる層の行なら何もしない）
+        // パネルの中で押し始めたクリックは、離すまで背後の操作（物の選択・射撃など）へ回さない。
         {
             static bool lcLastRaw = false, lcHold = false;
+            LayerPanel& lp = g_layerPanel;
             const bool lcRaw = currentLeftClick;
             const bool lcPressed = lcRaw && !lcLastRaw;
             lcLastRaw = lcRaw;
             const bool lcAvail = isEditMode && currentScene == PLAY && !isShowingMessage && !menu.isOpen
                               && objectEditOpEnabled && !editCtrlHeld && !gestureActive && !isAreaSelecting;
-            if (lcPressed && lcAvail) {
-                const int hit = g_hudLayerCards.Hit(mx, my);
-                if (hit >= 0) {
-                    static const int kLays[3] = { LAYER_BACK, LAYER_MID, LAYER_FRONT };
-                    EditPlayerLayerTo(kLays[hit]);
-                    lcHold = true;
+            lp.hoverRow = lcAvail ? lp.RowHit(mx, my) : -1;
+            if (lcPressed && lcAvail && lp.InPanel(mx, my)) {
+                lcHold = true;
+                const int step = lp.StepHit(mx, my);
+                if (lp.ChipHit(mx, my) >= 0) {
+                    lp.dragging = true;
+                    lp.dropRow = -1;
+                } else if (step != 0) {
+                    EditPlayerLayerStep(step);
+                } else if (lp.hoverRow >= 0) {
+                    EditPlayerLayerTo(lp.hoverRow - 1);
+                }
+            }
+            if (lp.dragging) {
+                lp.dropRow = lp.RowHit(mx, my);
+                if (!lcAvail) {
+                    // 途中で編集できない状態になったら（メッセージが出た・編集モードを抜けたなど）、移さずにつかむのをやめる
+                    lp.dragging = false; lp.dropRow = -1;
+                } else if (!lcRaw) {
+                    if (lp.dropRow >= 0) EditLayerTo(lp.dropRow - 1);
+                    lp.dragging = false; lp.dropRow = -1;
                 }
             }
             if (!lcRaw) lcHold = false;
             if (lcHold) currentLeftClick = false;
+            // 世界の描画へ「どの層を目立たせるか」を伝える：つかんでいる間は乗っている行、そうでなければマウスが乗っている行
+            const int focusRow = lp.dragging ? lp.dropRow : lp.hoverRow;
+            g_depth.focus = (focusRow >= 0) ? focusRow - 1 : 99;
+            // パネルの位置は「このあと描いたら」また有効になる（レイヤーのタブを閉じた・拡大表示にしたなどで描かれなければ、どこにも当たらない）
+            lp.visible = false;
         }
 
         // ===== 編集ツールバー（左のアイコンバーと、下の時間操作ボタン。EditToolbar.h）=====
@@ -9516,8 +10034,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 }
                 // 「物の編集」が封印されているステージ（カットだけ許可、など）では、プレイヤー・敵・ギミックを右クリックで選べない
                 // （以前は、プレイヤーと敵だけ選べて、円形メニューが開いていた）。
-                else if (objectEditOpEnabled && gx >= player.x && gx <= player.x + player.width * player.scale &&
-                    gy >= player.y && gy <= player.y + player.height * player.scale) {
+                else if (objectEditOpEnabled && MouseX(player.layer) >= player.x && MouseX(player.layer) <= player.x + player.width * player.scale &&
+                    MouseY(player.layer) >= player.y && MouseY(player.layer) <= player.y + player.height * player.scale) {
                     selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                     selectedPlayers.push_back(&player);
                     selectedType = SELECT_PLAYER;
@@ -9535,8 +10053,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     // 敵の選択状態をチェック
                     bool enemySelected = false;
                     for (auto& enemy : enemies) {
-                        if (enemy.isActive && gx >= enemy.x && gx <= enemy.x + enemy.hitboxWidth * enemy.scale &&
-                            gy >= enemy.y && gy <= enemy.y + enemy.hitboxHeight * enemy.scale) {
+                        if (enemy.isActive && MouseX(enemy.layer) >= enemy.x && MouseX(enemy.layer) <= enemy.x + enemy.hitboxWidth * enemy.scale &&
+                            MouseY(enemy.layer) >= enemy.y && MouseY(enemy.layer) <= enemy.y + enemy.hitboxHeight * enemy.scale) {
                             selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                             selectedEnemies.push_back(&enemy);
                             selectedType = SELECT_ENEMY;
@@ -9566,7 +10084,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             // ここで判定するとマップ左上の1点に当たり判定があるように振る舞ってしまう。
                             // カットの選択は後段の「タイムライン帯上での右クリック」で行う。
                             if (gim.isTimelineCut) continue;
-                            if (GimmickHitTest(gim, gx, gy)) {
+                            if (GimmickHitTest(gim, MouseX(gim.layer), MouseY(gim.layer))) {
                                 selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                                 selectedGimmicks.push_back(&gim);
                                 selectedType = SELECT_GIMMICK;
@@ -9685,10 +10203,18 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 selectedPlayers.clear();
                 selectedEnemies.clear();
                 selectedGimmicks.clear();
+                // 本物の奥行き：囲んだ四角を、物の層ごとの座標へ直してから比べる（奥の層の物は小さく描かれているため。LayerMouse と同じ直し方）。
+                // 消失点のまわりの拡大縮小なので、四角の2つの角を直せば、そのまま層の座標での四角になる。
+                const float selX1v = selX1, selY1v = selY1, selX2v = selX2, selY2v = selY2; // プレイヤーの層の目盛りでの四角
+                auto SelRectFor = [&](int layer) {
+                    LayerMouse(layer, selX1v, selY1v, selX1, selY1);
+                    LayerMouse(layer, selX2v, selY2v, selX2, selY2);
+                };
 
                 // 重複している場合にプレイヤーを選択
                 float pw = (float)player.width * player.scale;
                 float ph = (float)player.height * player.scale;
+                SelRectFor(player.layer);
                 if (player.x + pw >= selX1 && player.x <= selX2 && player.y + ph >= selY1 && player.y <= selY2) {
                     selectedPlayers.push_back(&player);
                 }
@@ -9698,6 +10224,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     if (enemy.isActive) {
                         float ew = (float)enemy.hitboxWidth * enemy.scale;
                         float eh = (float)enemy.hitboxHeight * enemy.scale;
+                        SelRectFor(enemy.layer);
                         if (enemy.x + ew >= selX1 && enemy.x <= selX2 && enemy.y + eh >= selY1 && enemy.y <= selY2) {
                             selectedEnemies.push_back(&enemy);
                         }
@@ -9707,6 +10234,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 // 重複している場合にギミックを選択
                 for (auto& gim : gimmicks) {
                     if (gim.isActive) {
+                        SelRectFor(gim.layer);
                         if (gim.x + gim.spriteWidth >= selX1 && gim.x <= selX2 && gim.y + gim.spriteHeight >= selY1 && gim.y <= selY2) {
                             selectedGimmicks.push_back(&gim);
                         }
@@ -9932,11 +10460,11 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         GetGimmickResizeHandles(*g, hwX, hwY, hhX, hhY);
                         // つまみはワールド座標で持ち、画面へは等倍で転送されるので、
                         // マウス座標からカメラとモニタのぶんを引けばそのまま比較できる。
-                        if (gx >= hwX && gx <= hwX + GIM_HANDLE_SIZE && gy >= hwY && gy <= hwY + GIM_HANDLE_SIZE) {
+                        if (MouseX(g->layer) >= hwX && MouseX(g->layer) <= hwX + GIM_HANDLE_SIZE && MouseY(g->layer) >= hwY && MouseY(g->layer) <= hwY + GIM_HANDLE_SIZE) {
                             isScaling = true; lastMouseX = mx; lastMouseY = my; baseScale = g->width;
                             grabbedHandle = true; break;
                         }
-                        if (gx >= hhX && gx <= hhX + GIM_HANDLE_SIZE && gy >= hhY && gy <= hhY + GIM_HANDLE_SIZE) {
+                        if (MouseX(g->layer) >= hhX && MouseX(g->layer) <= hhX + GIM_HANDLE_SIZE && MouseY(g->layer) >= hhY && MouseY(g->layer) <= hhY + GIM_HANDLE_SIZE) {
                             isScalingHeight = true; lastMouseX = mx; lastMouseY = my; baseScale = g->spriteHeight;
                             grabbedHandle = true; break;
                         }
@@ -9950,7 +10478,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             if (hCanRotate) {
                                 float kx, ky;
                                 GetEditKnob(hb, hAng, kx, ky);
-                                float ddx = gx - kx, ddy = gy - ky;
+                                float ddx = MouseX(SingleSelLayer()) - kx, ddy = MouseY(SingleSelLayer()) - ky;
                                 if (ddx * ddx + ddy * ddy <= EDIT_KNOB_GRAB * EDIT_KNOB_GRAB) {
                                     isHandleRotate = true; lastMouseX = mx; lastMouseY = my;
                                     grabbedHandle = true;
@@ -9960,7 +10488,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                 float chx, chy;
                                 GetEditCornerHandle(hb, chx, chy);
                                 const float m = 3.0f; // 見た目より少し広くつかめるようにする
-                                if (gx >= chx - m && gx <= chx + GIM_HANDLE_SIZE + m && gy >= chy - m && gy <= chy + GIM_HANDLE_SIZE + m) {
+                                if (MouseX(SingleSelLayer()) >= chx - m && MouseX(SingleSelLayer()) <= chx + GIM_HANDLE_SIZE + m && MouseY(SingleSelLayer()) >= chy - m && MouseY(SingleSelLayer()) <= chy + GIM_HANDLE_SIZE + m) {
                                     isHandleScale = true; lastMouseX = mx; lastMouseY = my;
                                     handleBaseScale = *targetScale;
                                     // 「マウスが指している点」を「その点が右下の角になる倍率」へ換算する。
@@ -9968,7 +10496,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                     // 中心から横へ離れた距離の2倍が、そのまま枠の幅（＝倍率）になる。
                                     // 縦は下端が動かない（上へ伸びる）ので、マウスの高さは使わない。
                                     float uw = hb.w / handleBaseScale; // 倍率1のときの幅
-                                    handleGrabP = 2.0f * (gx - (hb.x + hb.w * 0.5f)) / uw;
+                                    handleGrabP = 2.0f * (MouseX(SingleSelLayer()) - (hb.x + hb.w * 0.5f)) / uw;
                                     grabbedHandle = true;
                                 }
                             }
@@ -9981,8 +10509,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     for (auto& gim : gimmicks) {
                         if (grabbedHandle) break;
                         if (gim.type != GIMMICK_BREAKABLE_BLOCK || !gim.isActive) continue;
-                        if (gx >= gim.x && gx <= gim.x + gim.spriteWidth &&
-                            gy >= gim.y && gy <= gim.y + gim.spriteHeight) {
+                        if (MouseX(gim.layer) >= gim.x && MouseX(gim.layer) <= gim.x + gim.spriteWidth &&
+                            MouseY(gim.layer) >= gim.y && MouseY(gim.layer) <= gim.y + gim.spriteHeight) {
                             // プレイヤーの直接操作。大きさという概念が無いので attackerScale は 0 を渡す。
                             // 従来ここだけSEを鳴らしていなかったが、TryBreakGimmickに集約したので鳴るようになる。
                             if (TryBreakGimmick(gim, BREAK_PLAYER, 0.0f)) {
@@ -9995,7 +10523,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     // Feature: タイル破壊 — ギミックのブロックが無ければ、地形タイルの側を叩く。
                     // タイル定義エディタで「プレイヤーが壊せる」を立てたタイルだけが割れる。
                     if (!blockClicked) {
-                        if (TryBreakTile((int)(gy / TILE_SIZE), (int)(gx / TILE_SIZE), BREAK_PLAYER, 0.0f)) {
+                        if (TryBreakTile((int)(MouseY(MapPickLayer()) / TILE_SIZE), (int)(MouseX(MapPickLayer()) / TILE_SIZE), BREAK_PLAYER, 0.0f)) {
                             blockClicked = true;
                         }
                     }
@@ -10029,18 +10557,18 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         bool clickedOnSelected = false;
                         if (selectedType != SELECT_NONE) {
                             for (auto* p : selectedPlayers) {
-                                if (gx >= p->x && gx <= p->x + p->width * p->scale && gy >= p->y && gy <= p->y + p->height * p->scale) {
+                                if (MouseX(p->layer) >= p->x && MouseX(p->layer) <= p->x + p->width * p->scale && MouseY(p->layer) >= p->y && MouseY(p->layer) <= p->y + p->height * p->scale) {
                                     clickedOnSelected = true; break;
                                 }
                             }
                             for (auto* e : selectedEnemies) {
-                                if (e->isActive && gx >= e->x && gx <= e->x + e->hitboxWidth * e->scale &&
-                                    gy >= e->y && gy <= e->y + e->hitboxHeight * e->scale) {
+                                if (e->isActive && MouseX(e->layer) >= e->x && MouseX(e->layer) <= e->x + e->hitboxWidth * e->scale &&
+                                    MouseY(e->layer) >= e->y && MouseY(e->layer) <= e->y + e->hitboxHeight * e->scale) {
                                     clickedOnSelected = true; break;
                                 }
                             }
                             for (auto* g : selectedGimmicks) {
-                                if (g->isActive && gx >= g->x && gx <= g->x + g->spriteWidth && gy >= g->y && gy <= g->y + g->spriteHeight) {
+                                if (g->isActive && MouseX(g->layer) >= g->x && MouseX(g->layer) <= g->x + g->spriteWidth && MouseY(g->layer) >= g->y && MouseY(g->layer) <= g->y + g->spriteHeight) {
                                     clickedOnSelected = true; break;
                                 }
                             }
@@ -10080,8 +10608,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             bool objectClicked = false;
                             
                             // プレイヤーのチェック
-                            if (gx >= player.x && gx <= player.x + player.width * player.scale &&
-                                gy >= player.y && gy <= player.y + player.height * player.scale) {
+                            if (MouseX(player.layer) >= player.x && MouseX(player.layer) <= player.x + player.width * player.scale &&
+                                MouseY(player.layer) >= player.y && MouseY(player.layer) <= player.y + player.height * player.scale) {
                                 selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                                 selectedPlayers.push_back(&player);
                                 selectedType = SELECT_PLAYER;
@@ -10101,8 +10629,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             // 敵のチェック
                             if (!objectClicked) {
                                 for (auto& enemy : enemies) {
-                                    if (enemy.isActive && gx >= enemy.x && gx <= enemy.x + enemy.hitboxWidth * enemy.scale &&
-                                        gy >= enemy.y && gy <= enemy.y + enemy.hitboxHeight * enemy.scale) {
+                                    if (enemy.isActive && MouseX(enemy.layer) >= enemy.x && MouseX(enemy.layer) <= enemy.x + enemy.hitboxWidth * enemy.scale &&
+                                        MouseY(enemy.layer) >= enemy.y && MouseY(enemy.layer) <= enemy.y + enemy.hitboxHeight * enemy.scale) {
                                         selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                                         selectedEnemies.push_back(&enemy);
                                         selectedType = SELECT_ENEMY;
@@ -10133,7 +10661,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                         // （ゾーンは画面の広い範囲を覆うので、狙った先がゾーンの中ということがよくある）。
                                         // ゾーンを編集したいときは、右クリックで選べる。選んだあとのゾーンは、左ドラッグで動かせる。
                                         if (IsZoneGimmick(gim.type)) continue;
-                                        if (GimmickHitTest(gim, gx, gy)) {
+                                        if (GimmickHitTest(gim, MouseX(gim.layer), MouseY(gim.layer))) {
                                             selectedPlayers.clear(); selectedEnemies.clear(); selectedGimmicks.clear();
                                             selectedGimmicks.push_back(&gim);
                                             selectedType = SELECT_GIMMICK;
@@ -10215,12 +10743,12 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                     if (GetSingleEditHandleInfo(hb, hAng, hCanScale, hCanRotate)) {
                         if (isHandleScale && targetScale != nullptr && handleBaseScale > 0.0f) {
                             float uw = hb.w / (*targetScale);
-                            float p = 2.0f * (gx - (hb.x + hb.w * 0.5f)) / uw;
+                            float p = 2.0f * (MouseX(SingleSelLayer()) - (hb.x + hb.w * 0.5f)) / uw;
                             SetUniformScale(handleBaseScale + (p - handleGrabP));
                         }
                         if (isHandleRotate) {
                             float cx = hb.x + hb.w * 0.5f, cy = hb.y + hb.h * 0.5f;
-                            float target = atan2f(gx - cx, -(gy - cy)); // 真上が0、時計回りが正
+                            float target = atan2f(MouseX(SingleSelLayer()) - cx, -(MouseY(SingleSelLayer()) - cy)); // 真上が0、時計回りが正
                             float da = WrapEditAngle(SnapEditAngle(target) - hAng);
                             ApplyAngleDelta(da);
                         }
@@ -10260,7 +10788,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
                     // 自分のドラッグ移動は、ステージが封印していれば効かない（壁・穴・ゴールを一瞬で越えられるため）
                     // ステージで「移動」が禁止されているときも同じ
-                    if (!currentPlayerLocks.noMove && g_stageObjectOps.move) for (auto* p : selectedPlayers) { p->x += dx; p->y += dy; p->vx = 0; p->vy = 0; }
+                    // 本物の奥行き：奥の層の物は小さく描かれているので、マウスの動きを層の倍率で割って動かす（指に付いてくるように。DepthDragMul）
+                    if (!currentPlayerLocks.noMove && g_stageObjectOps.move) for (auto* p : selectedPlayers) { const float k = DepthDragMul(p->layer); p->x += dx * k; p->y += dy * k; p->vx = 0; p->vy = 0; }
                     // アセット側で禁止されている操作は、選択に混ざっていても飛ばす。
                     // 選択時点ではなくここで1体ずつ見るのは、複数選択に
                     // 禁止された相手とそうでない相手が混ざりうるため。
@@ -10269,6 +10798,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         // 移動の向きの制限（十字・X字）。自由のときは、マウスの動きがそのまま入る
                         float mdx = dx, mdy = dy;
                         ConstrainDragDelta(EnemyMoveMode(*e), dx, dy, dragCumX, dragCumY, dragAxes[e], mdx, mdy);
+                        { const float k = DepthDragMul(e->layer); mdx *= k; mdy *= k; } // 層の倍率ぶん（上のプレイヤーと同じ）
                         e->x += mdx; e->y += mdy; e->vx = 0; e->vy = 0;
                         e->editDirtyMask |= EDIT_DIRTY_POS;
                         for (auto& h : e->history) { h.x += mdx; h.y += mdy; }
@@ -10277,6 +10807,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                         if (IsGimmickEditLocked(*g, EDITOP_MOVE)) continue;
                         float mdx = dx, mdy = dy;
                         ConstrainDragDelta(GimmickMoveMode(*g), dx, dy, dragCumX, dragCumY, dragAxes[g], mdx, mdy);
+                        { const float k = DepthDragMul(g->layer); mdx *= k; mdy *= k; } // 層の倍率ぶん（上のプレイヤーと同じ）
                         g->x += mdx; g->y += mdy;
                         g->editDirtyMask |= EDIT_DIRTY_POS;
                         for (auto& h : g->history) { h.x += mdx; h.y += mdy; }
@@ -15097,6 +15628,14 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // この間はカメラを判定には使わない。終わったら必ず元へ戻す（下の camXBeforeDraw）。
         const float camXBeforeDraw = cameraX, camYBeforeDraw = cameraY;
         cameraX -= (float)drawOffX; cameraY -= (float)drawOffY;
+        // 本物の奥行き：世界を層ごとの作業画面（画面＋余白）へ描き分ける。作業画面は余白の分だけ大きいので、
+        // カメラを余白ぶん左上へずらし、画面外を省く判定に使う描き先の大きさ（canvasW/H）も広げる。描き終えたら下で元へ戻す。
+        // ズームアウト中は描き先がもともと大きい（3倍）ので、作業画面を作らず、従来の1枚の描き方（物ごとのぼかし）にする。
+        const bool depthOn = DepthBeginFrame(canvasW, canvasH, player.layer, !zoomOutBig);
+        if (depthOn) {
+            cameraX -= (float)DEPTH_MARGIN_X; cameraY -= (float)DEPTH_MARGIN_Y;
+            canvasW += DEPTH_MARGIN_X * 2; canvasH += DEPTH_MARGIN_Y * 2;
+        }
 
         // ===== ゴールの描画 =====
         // 新素材移行 — 以前はプリミティブ描画（棒＋三角の旗）で組み立てていたが、
@@ -15130,6 +15669,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // という演出側の差で「ここが今の復帰地点か」を判別できるようにする。
         for (const auto& gim : gimmicks) {
             if (gim.type != GIMMICK_CHECKPOINT || !gim.isActive) continue;
+            DepthTo depthTo(gim.layer, DK_OBJ); // 本物の奥行き：その層の作業画面へ描く
             int cgx = (int)(gim.x - cameraX);
             int cgy = (int)(gim.y - cameraY);
             bool cpActive = gim.val1 > 0.5f;                                   // 通過済み（「チェックポイント済」と出す）
@@ -15224,8 +15764,10 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                                                                                   // 通れる間＝早送り中は半透明のつもりが完全に消えていた）
             if (!gim.isActive && !drawsGhostWhenInactive) continue;
 
+            // 本物の奥行き：このギミックは自分の層の作業画面へ描く（下の GimLookScope より先に切り替える。加工後はこの画面へ重ね戻される）
+            DepthTo depthTo(gim.layer, DK_OBJ);
             // 見た目の編集（色相・明るさ・透明度・上下反転）を受けているギミックは、このあとの描画を画面外へ逃がし、イテレーションの終わりに加工して重ねる
-            // 層ごとの見た目：プレイヤーの層から見て、奥はぼかし、手前はぼかし＋影絵、同じ層は普通
+            // 層ごとの見た目：プレイヤーの層から見て、奥はぼかし、手前はぼかし＋影絵、同じ層は普通（奥行きつきで描くフレームは、層の絵全体へまとめて掛ける）
             GimLookScope lookScope(gim, gim.y + gim.spriteHeight * 0.5f - cameraY, LayerLookOf(gim.layer, player.layer));
 
             DrawPartsPass(gim.parts, cameraX, cameraY, true); // Feature: Composite Multi-Part Objects (Parts-M5) — zOrder<0のパーツを先に描画
@@ -15760,6 +16302,15 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 遠景：プレイヤーが奥にいる間はそのまま、ほかの層にいる間はぼかす（奥の層の物の見え方）
         auto DrawBackDeco = [&]() {
             const auto& m = stages[currentStageIdx].decoMapBack;
+            // 本物の奥行き：遠景は奥の層の板。飾りのタイルは奥の層の物の画面へ（空気の色は層ごとまとめて掛かるので、ここでは掛けない）、
+            // 当たり判定のあるタイルは奥の層のタイルの画面へ（物より奥に重なる）描く。どちらも平らな絵のまま。
+            if (g_depth.drawing) {
+                { DepthTo dTo(LAYER_BACK, DK_OBJ);
+                  ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); }); }
+                { DepthTo dTo(LAYER_BACK, DK_TILE);
+                  ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); }); }
+                return;
+            }
             // 飾りのタイル：うっすら寒色を掛けるだけ（そのまま描く）
             SetDrawBright(230, 235, 250);
             ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
@@ -15776,6 +16327,15 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 近景：プレイヤーが手前にいる間は影つきの本来の色で、ほかの層にいる間はぼかし＋暗い影絵で描く（プレイヤー・敵の描画のあとで呼ぶ）
         auto DrawFrontDeco = [&]() {
             const auto& m = stages[currentStageIdx].decoMapFront;
+            // 本物の奥行き：近景は手前の層の板。遠景と同じく、飾りは物の画面へ、当たり判定のあるタイルはタイルの画面へ描く。
+            // 以前の「奥へ落ちる影（右下へずらした暗い形）」は、層ごとの影（DepthComposite の (1-4)）が代わりに付くので描かない。
+            if (g_depth.drawing) {
+                { DepthTo dTo(LAYER_FRONT, DK_OBJ);
+                  ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); }); }
+                { DepthTo dTo(LAYER_FRONT, DK_TILE);
+                  ForEachDecoTile(m, [&](int tid, int x, int y) { if (tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); }); }
+                return;
+            }
             const int look = LayerLookOf(LAYER_FRONT, player.layer);
             // 飾りのタイル：そのまま描く
             ForEachDecoTile(m, [&](int tid, int x, int y) { if (!tileDefs[tid].isCollidable) DrawDecoTileAt(tid, x, y); });
@@ -15804,7 +16364,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // そのとき地形はプレイヤーにとって通り抜けられる（LayerMapSolid）ので、「今は踏めない」ことが見た目でも分かる。
         // 手前に見えるとき（プレイヤーが奥）は、近景と同じくプレイヤー・敵より後で描く（DrawFrontDeco の呼び出しの直前）。
         const int mapLook = StageHasLayerTerrain(tileDefs) ? LayerLookOf(LAYER_MID, player.layer) : LAYER_MID;
-        auto DrawMapTiles = [&]() {
+        // which … 0=すべて、1=当たり判定のあるタイルだけ、2=当たり判定の無いタイルだけ（層ごとの地形のステージで、当たり判定のあるタイルを物より奥のタイルの画面へ分けるため）
+        auto DrawMapTiles = [&](int which = 0) {
         const auto& currentMap = stages[currentStageIdx].map;
         int mapRowCount = (int)currentMap.size();
         int mapColCount = mapRowCount > 0 ? (int)currentMap[0].size() : 0;
@@ -15816,6 +16377,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 // 以前は handle < 0 だけで飛ばしていたため、タイル定義エディタで色だけ
                 // 指定したタイルがゲーム画面に一切現れなかった。
                 if (tileDefs[tid].handle < 0 && !tileDefs[tid].hasColor) continue;
+                if (which == 1 && !tileDefs[tid].isCollidable) continue;
+                if (which == 2 && tileDefs[tid].isCollidable) continue;
                 int drawX = tx * TILE_SIZE - (int)cameraX;
                 int drawY = ty * TILE_SIZE - (int)cameraY;
                 if (drawX >= -TILE_SIZE && drawX < canvasW && drawY >= -TILE_SIZE && drawY < canvasH) {
@@ -15839,8 +16402,21 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             }
         }
         }; // DrawMapTiles はここまで
+        // 本物の奥行き：
+        //   層ごとの地形を作ったステージ … 地形は中の層の絵。当たり判定のあるタイルは中のタイルの画面へ、無いタイルは中の物の画面へ
+        //   それ以外のステージ … 地形はどの層にとっても床・壁なので、地形の絵（飾りのタイルも含めて全部）を共通の地形の画面（DK_SLAB）へ
+        //                       1枚だけ描く。重ねるとき（DepthComposite）に、使っている層それぞれへ同じ絵として写される。
+        if (g_depth.drawing) {
+            if (StageHasLayerTerrain(tileDefs)) {
+                { DepthTo dTo(LAYER_MID, DK_TILE); DrawMapTiles(1); }
+                { DepthTo dTo(LAYER_MID, DK_OBJ);  DrawMapTiles(2); }
+            } else {
+                DepthTo dTo(LAYER_MID, DK_SLAB);
+                DrawMapTiles();
+            }
+        }
         // 奥・同じ層に見えるときは、ここ（物より先）で描く。手前に見えるときは、プレイヤーを描いたあとで描く
-        if (mapLook != LAYER_FRONT) DrawWithLayerLook(mapLook, DrawMapTiles);
+        else if (mapLook != LAYER_FRONT) DrawWithLayerLook(mapLook, [&]() { DrawMapTiles(); });
 
         // 近景（前面）は、プレイヤー・敵より手前に見えるよう、プレイヤーを描いたあとで描く（DrawFrontDeco の呼び出しを参照）
 
@@ -15877,6 +16453,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // アイテムの描画（assetIdごとのスプライトがあればそれを使い、無ければcoinHandleにフォールバック）
         for (const auto& item : items) {
             if (item.isActive && !item.isCollected) {
+                DepthTo depthTo(item.layer, DK_OBJ); // 本物の奥行き：その層の作業画面へ描く（LayerGhostScope より先）
                 LayerGhostScope itemGhost(LayerLookOf(item.layer, player.layer)); // 層ごとの見た目（プレイヤーから見て奥＝ぼかし、手前＝ぼかし＋影絵）。敵と同じ決まり
                 DrawPartsPass(item.parts, cameraX, cameraY, true); // Feature: Composite Multi-Part Objects (Parts-M5)
                 int icx = (int)(item.x - cameraX);
@@ -15907,6 +16484,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 敵の描画
         for (const auto& enemy : enemies) {
             if (enemy.isActive) {
+                DepthTo depthTo(enemy.layer, DK_OBJ); // 本物の奥行き：その層の作業画面へ描く（LayerGhostScope より先）
                 // 層ごとの見た目（プレイヤーから見て奥＝ぼかし、手前＝ぼかし＋影絵）。この反復の描画をまとめて加工する
                 LayerGhostScope enemyGhost(LayerLookOf(enemy.layer, player.layer));
                 // 敵の動き大幅改良プラン Phase 1-A: FALLER(どっすん)の落下予兆テレグラフ。
@@ -16061,7 +16639,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // 近景（前面）のタイル：プレイヤー・敵・ギミックより手前に描く。
         // プレイヤーの頭の上の文字（層・HP）や、選択枠・つまみは、このあとに描くので、近景に隠れない。
         // プレイヤーが奥にいる間は、地形（中の層）も手前に見えるので、ここでぼかし＋影絵で描く（近景よりは奥なので先に描く）。
-        if (mapLook == LAYER_FRONT) DrawWithLayerLook(mapLook, DrawMapTiles);
+        if (!g_depth.drawing && mapLook == LAYER_FRONT) DrawWithLayerLook(mapLook, [&]() { DrawMapTiles(); });
         DrawFrontDeco();
         
         if (isDebugDrawMode) {
@@ -16093,15 +16671,18 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         if (isEditMode) {
             const int antsFrame = (int)BehaviorInterpreter::globalFrameCounter;
             for (auto* p : selectedPlayers) {
+                DepthTo depthTo(p->layer, DK_OVL); // 本物の奥行き：選択枠は、その物の層と同じ倍率で重ねる画面へ
                 UiTheme::SelectionMarks((int)(p->x - cameraX), (int)(p->y - cameraY), (int)(p->x + p->width * p->scale - cameraX), (int)(p->y + p->height * p->scale - cameraY), antsFrame);
             }
             for (auto* e : selectedEnemies) {
                 if (e->isActive) {
+                    DepthTo depthTo(e->layer, DK_OVL);
                     UiTheme::SelectionMarks((int)(e->x - cameraX), (int)(e->y - cameraY), (int)(e->x + e->hitboxWidth * e->scale - cameraX), (int)(e->y + e->hitboxHeight * e->scale - cameraY), antsFrame);
                 }
             }
             for (auto* g : selectedGimmicks) {
                 if (g->isActive) {
+                    DepthTo depthTo(g->layer, DK_OVL); // 枠と、大きさのつまみ
                     UiTheme::SelectionMarks((int)(g->x - cameraX), (int)(g->y - cameraY), (int)(g->x + g->spriteWidth - cameraX), (int)(g->y + g->spriteHeight - cameraY), antsFrame);
 
                     // 大きさを変える「つまみ」。右辺が横幅、上辺が縦幅。
@@ -16152,6 +16733,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         if (isEditMode) {
             EditBox hb; float hAng; bool hCanScale, hCanRotate;
             if (GetSingleEditHandleInfo(hb, hAng, hCanScale, hCanRotate)) {
+                DepthTo depthTo(SingleSelLayer(), DK_OVL); // 本物の奥行き：つまみは、選んだ物の層と同じ倍率で
                 int fill = GetColor(255, 235, 120), edge = GetColor(40, 36, 30);
                 int hs = (int)GIM_HANDLE_SIZE;
                 if (hCanScale) {
@@ -16251,6 +16833,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
 
             // --- 結果プレビュー（選んでいる敵だけ）---
             for (auto* pe : selectedEnemies) {
+                DepthTo depthTo(pe->layer, DK_OVL); // 本物の奥行き：結果プレビューの矢印は、その敵の層と同じ倍率で
                 if (!pe->isActive) continue;
                 const EnemyDef* pdef = FindEnemyDef(pe->assetId);
                 EditReaction per = GetEnemyEditReaction(*pe, pdef);
@@ -16330,10 +16913,11 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 {
                     EditBox hb; float hAng; bool hCanScale, hCanRotate;
                     if (GetSingleEditHandleInfo(hb, hAng, hCanScale, hCanRotate)) {
+                        DepthTo depthTo(SingleSelLayer(), DK_OVL); // つまみの説明も、つまみと同じ倍率で
                         if (hCanRotate) {
                             float kx, ky;
                             GetEditKnob(hb, hAng, kx, ky);
-                            float ddx = gx - kx, ddy = gy - ky;
+                            float ddx = MouseX(SingleSelLayer()) - kx, ddy = MouseY(SingleSelLayer()) - ky;
                             if (ddx * ddx + ddy * ddy <= EDIT_KNOB_GRAB * EDIT_KNOB_GRAB) {
                                 onHandle = true;
                                 DrawCircle((int)(kx - cameraX), (int)(ky - cameraY), (int)EDIT_KNOB_RADIUS + 3, GetColor(255, 255, 255), FALSE);
@@ -16344,7 +16928,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                             float chx, chy;
                             GetEditCornerHandle(hb, chx, chy);
                             const float m = 3.0f;
-                            if (gx >= chx - m && gx <= chx + GIM_HANDLE_SIZE + m && gy >= chy - m && gy <= chy + GIM_HANDLE_SIZE + m) {
+                            if (MouseX(SingleSelLayer()) >= chx - m && MouseX(SingleSelLayer()) <= chx + GIM_HANDLE_SIZE + m && MouseY(SingleSelLayer()) >= chy - m && MouseY(SingleSelLayer()) <= chy + GIM_HANDLE_SIZE + m) {
                                 onHandle = true;
                                 DrawBox((int)(chx - cameraX) - 2, (int)(chy - cameraY) - 2,
                                         (int)(chx - cameraX) + (int)GIM_HANDLE_SIZE + 2, (int)(chy - cameraY) + (int)GIM_HANDLE_SIZE + 2,
@@ -16356,6 +16940,8 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 }
                 int hvKind = -1, hvIdx = -1;
                 if (!onHandle && FindEditObjectAt(gx, gy, hvKind, hvIdx)) {
+                    // 本物の奥行き：ホバーの枠と札は、その物の層と同じ倍率で
+                    DepthTo depthTo(hvKind == 0 ? player.layer : (hvKind == 1 ? enemies[hvIdx].layer : gimmicks[hvIdx].layer), DK_OVL);
                     EditBox hb2 = { 0, 0, 0, 0 };
                     std::string nm;
                     bool already = false;     // すでに選んでいる物か
@@ -16419,6 +17005,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             // 速度ベクトルの atan2 をそのまま回転角に使える（絵の向きを補正する必要が無い）。
             // 回転すると弾が進行方向へ伸びた曳光弾のように見えるため、向きが一目で分かる。
             if (bullets[i].isActive) {
+                DepthTo depthTo(bullets[i].layer, DK_OBJ); // 本物の奥行き：撃った側の層の作業画面へ描く
                 // 当たり判定が各所で (x, y, 16, 16) 固定なので、その矩形の中心を回転中心にする
                 int bcx = (int)(bullets[i].x - cameraX) + BULLET_DRAW_SIZE / 2;
                 int bcy = (int)(bullets[i].y - cameraY) + BULLET_DRAW_SIZE / 2;
@@ -16471,6 +17058,14 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         // ===== ズームアウト：大きな画面に描いた世界を、縮めて gameScreen へ写す =====
         // 映す範囲は Screen_ZoomOutView（アンカーの下の点が動かない範囲）。余白ぶん（drawOff）を足して元画像の座標にする。
         // これ以降の描画（メッセージ窓・リザルトなど）は、いつもどおり gameScreen の 640x480 座標へ描く。
+        // ===== 本物の奥行き：層ごとの作業画面を、奥から順に重ねてゲーム画面へ =====
+        // プレイヤーの中心（作業画面の座標）は、手前の層の透かしの丸の位置に使う。カメラを戻す前に求める。
+        if (depthOn) {
+            const float plx = player.x + player.width * player.scale * 0.5f - cameraX;
+            const float ply = player.y + player.height * player.scale * 0.5f - cameraY;
+            canvasW -= DEPTH_MARGIN_X * 2; canvasH -= DEPTH_MARGIN_Y * 2;
+            DepthComposite(gameScreen, plx, ply, player.layer);
+        }
         cameraX = camXBeforeDraw; cameraY = camYBeforeDraw;
         if (zoomOutBig) {
             float zoL2 = 0.0f, zoT2 = 0.0f, zoW2 = (float)SCREEN_WIDTH, zoH2 = (float)SCREEN_HEIGHT;
@@ -16820,7 +17415,7 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
             std::vector<std::string> mid;
             if (isEditMode && EditToolbar::S().autoPaused) {
                 mid = { "ツール詳細を確認中", "カードの外をクリックで閉じる" };
-            } else if (!bigView && screenEffectOpEnabled && ColorGrade::InPanel(WINDOW_WIDTH, mx, my)) {
+            } else if (!bigView && screenEffectOpEnabled && g_dockTab == DOCK_GRADE && ColorGrade::InPanel(WINDOW_WIDTH, mx, my)) {
                 // 右下の「画面全体」の枠の上：ダブルクリックで元に戻せること・ホイールで微調整できること・キー
                 mid = { "ダブルクリックで元に戻す", "ホイール 少しずつ動かす", "X/C 明るさ　T 色" };
             } else if (isEditMode && isPaused) {
@@ -16842,8 +17437,6 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
         };
 
         auto DrawHudLayer = [&](int ox, int oy, int ow, int oh) {
-            // 層カードのクリック位置は、このフレームで描いたときだけ有効にする（描かなければ前のフレームの位置で当たらないよう消す）
-            g_hudLayerCards.visible = false;
             if (currentScene != PLAY) return;
             DrawConditionMeters(ox, oy, ow, oh); // 色・明るさで出入りする物の近くのメーター（HUDの一番下に描く）
             const float sx = (float)ow / (float)SCREEN_WIDTH, sy = (float)oh / (float)SCREEN_HEIGHT;
@@ -16938,42 +17531,6 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 sprintf_s(editCostStr, sizeof(editCostStr), "%d / %d", (int)editCost, (int)currentEditCost.maxCost);
                 UiFont::Draw(X(166), TopFor(Y(100), fsm), editCostStr,
                              (isLow && blinkOn) ? UiTheme::Col(htp.danger) : hudInk, fsm);
-            }
-
-            // --- 層インジケータ：情報の小窓の下に、奥・中・手前の3つのボタンを並べ、プレイヤーのいる層を押し込む ---
-            // 操作は Q（奥へ）/ E（手前へ）か、ボタンを左クリック（押した層へ直接移る。入力処理の「HUD の層カード」を参照）。
-            // オブジェクト編集が使えるステージだけに出す。
-            // マウスが乗っているボタン（今いる層以外）は、うっすら明るくして「押せる」ことを見せる。
-            if (isEditMode && IsEditToolEnabled(currentEditTools.objectEditEnabled, unlockedEditTools.objectEditEnabled)) {
-                int hmx = 0, hmy = 0; GetMousePoint(&hmx, &hmy); // ホバー判定用。入力処理の mx,my と同じウィンドウ座標
-                g_hudLayerCards.visible = true;
-                const int lx1 = X(osdX1), lx2 = X(osdX2), ly1 = Y(osdY2 + 6), ly2 = Y(osdY2 + 34);
-                UiTheme::Raised({ lx1, ly1, lx2, ly2 });
-                // 見出し「層」と操作キー「Q/E」の文字は付けない（3つのボタンの名前で分かる。キーは F1 の操作一覧にある）。
-                // 3つのボタンは、枠の内側いっぱいを等分する
-                const int edge = (int)(4.0f * sc);
-                const int cx0 = lx1 + edge, cx1 = lx2 - edge;
-                const int cellW = (cx1 - cx0) / 3, pad = (int)(2.0f * sc);
-                const int lays[3] = { LAYER_BACK, LAYER_MID, LAYER_FRONT };
-                for (int li = 0; li < 3; li++) {
-                    const int bx1 = cx0 + cellW * li + pad, bx2 = cx0 + cellW * (li + 1) - pad;
-                    const int by1 = ly1 + pad + 2, by2 = ly2 - pad - 2;
-                    const bool on = (player.layer == lays[li]);
-                    // クリック判定用に、描いたボタンの四角をそのまま残す（入力処理は次のフレームでこれを見る）
-                    g_hudLayerCards.x1[li] = bx1; g_hudLayerCards.y1[li] = by1;
-                    g_hudLayerCards.x2[li] = bx2; g_hudLayerCards.y2[li] = by2;
-                    if (on) UiTheme::Pressed({ bx1, by1, bx2, by2 }); else UiTheme::Raised({ bx1, by1, bx2, by2 });
-                    // ホバー：今いる層以外のボタンにマウスが乗っていたら、白をうすく重ねる
-                    if (!on && hmx >= bx1 && hmx <= bx2 && hmy >= by1 && hmy <= by2) {
-                        SetDrawBlendMode(DX_BLENDMODE_ALPHA, 60);
-                        DrawBox(bx1 + 2, by1 + 2, bx2 - 1, by2 - 1, GetColor(255, 255, 255), TRUE);
-                        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
-                    }
-                    const char* nm = LayerName(lays[li]);
-                    const int tw = UiFont::Width(nm, fsm);
-                    const unsigned int col = on ? UiTheme::Col(UiTheme::Current() == UiTheme::DARK ? htp.selInk : htp.ink) : hudInkSub;
-                    UiFont::Draw((bx1 + bx2) / 2 - tw / 2, TopFor((by1 + by2) / 2, fsm), nm, col, fsm);
-                }
             }
 
             // --- 編集コストの増減（メーターの右隣に浮かべる）---
@@ -17608,13 +18165,178 @@ int WINAPI WinMain(_In_ HINSTANCE h, _In_opt_ HINSTANCE hp, _In_ LPSTR l, _In_ i
                 }
             }
 
-            // 右パネルの下半分：「画面全体」の枠（色相の輪＋中の四角、細かい調整のタブ。ColorGrade.h）。
-            // X / C を押して明るさを一時的に 0.3 / 1.7 にしている間は、四角の上にその高さの薄いつまみも出す
-            // （実際に効いているときだけ＝画面エフェクトが使えて、コストが残っているとき）
+            // 右パネルの下半分：ドック。見出しの行のタブで「画面全体」と「レイヤー」を切り替える（g_dockTab）。
+            //   画面全体 … 色相の輪＋中の四角、細かい調整のタブ（ColorGrade.h）。
+            //               X / C を押して明るさを一時的に 0.3 / 1.7 にしている間は、四角の上にその高さの薄いつまみも出す
+            //               （実際に効いているときだけ＝画面エフェクトが使えて、コストが残っているとき）
+            //   レイヤー … レイヤーパネル（LayerPanel の説明を参照）
             {
-                const bool fxUsable = screenEffectOpEnabled && editCost > 0.0f;
-                const float briPreview = (xHeldThisFrame && fxUsable) ? 0.3f : (cHeldThisFrame && fxUsable) ? 1.7f : -1.0f;
-                ColorGrade::Draw(cgState, cgUi, cgRes, !screenEffectOpEnabled, WINDOW_WIDTH, stageUsesFineGrade, briPreview);
+                const bool layerTabAvail = isEditMode && objectEditOpEnabled;
+                const UiTheme::Palette& dtp = UiTheme::P();
+                const bool dk = (UiTheme::Current() == UiTheme::DARK);
+                const int dx1 = ColorGrade::kSecX1(WINDOW_WIDTH), dx2 = ColorGrade::kSecX2(WINDOW_WIDTH);
+                const int ix1 = ColorGrade::kSecInX1(WINDOW_WIDTH), ix2 = ColorGrade::kSecInX2(WINDOW_WIDTH);
+                if (g_dockTab == DOCK_GRADE) {
+                    const bool fxUsable = screenEffectOpEnabled && editCost > 0.0f;
+                    const float briPreview = (xHeldThisFrame && fxUsable) ? 0.3f : (cHeldThisFrame && fxUsable) ? 1.7f : -1.0f;
+                    ColorGrade::Draw(cgState, cgUi, cgRes, !screenEffectOpEnabled, WINDOW_WIDTH, stageUsesFineGrade, briPreview, !layerTabAvail);
+                } else {
+                    // --- レイヤーのページ ---
+                    // 枠は画面全体のページと同じ作り（暗い灰色＝立体の縁のページ、明るい灰色＝グループ枠）
+                    if (dk) {
+                        UiTheme::Fill({ dx1, ColorGrade::kSecTop, dx2, ColorGrade::kSecBottom }, dtp.faceIn);
+                        UiTheme::Bevel({ dx1, ColorGrade::kSecTop, dx2, ColorGrade::kSecBottom }, dtp.hilite, dtp.dark, dtp.light, dtp.shadow);
+                    } else {
+                        UiTheme::GroupBox({ dx1, ColorGrade::kSecTop + 4, dx2, ColorGrade::kSecBottom }, nullptr);
+                    }
+                    LayerPanel& lp = g_layerPanel;
+                    lp.visible = true;
+                    lp.px1 = dx1; lp.py1 = ColorGrade::kSecTop; lp.px2 = dx2; lp.py2 = ColorGrade::kSecBottom;
+                    int hmx = 0, hmy = 0; GetMousePoint(&hmx, &hmy); // ▲▼のホバーと、つかんだつまみの位置用（入力処理の mx,my と同じウィンドウ座標）
+                    const int frame = (int)BehaviorInterpreter::globalFrameCounter;
+                    // 層の色（添え字は層＋1）：奥＝青紫、中＝灰、手前＝橙。Lab_Editor のマップで層の札に使っている色と同じ
+                    const UiTheme::Rgb layCol[3] = { { 140, 130, 230 }, { 150, 150, 150 }, { 242, 160, 70 } };
+                    // 置き方（ウィンドウ座標。枠の中身は x=ix1〜ix2 の 214px）
+                    const int LIST_Y1 = ColorGrade::kTabY + 2;  // 行の窓の上端（画面全体のページの内側のタブと同じ高さから）
+                    const int ROW_H = 78;                       // 1行の高さ
+                    const int TH_X = 12, TH_W = 96, TH_H = 72;  // 縮小画面の左端（行の左端から）と大きさ（ゲーム画面と同じ 4:3）
+                    const int DOT_X = 126;                      // 青い丸の中心（行の左端から）
+                    const int CHIP_X = 142, CHIP_S = 12;        // つまみの左端（行の左端から）と大きさ
+                    const int LIST_Y2 = LIST_Y1 + 2 + ROW_H * 3 + 1;
+                    const int BAR_Y1 = LIST_Y2 + 6, BAR_Y2 = BAR_Y1 + 22; // 下の段（▼▲。画像編集ソフトのレイヤー窓の下のボタンの段）
+
+                    // 小さな「つまみ」：白と黒が2pxずつ交互の点線の四角（画面の選択枠と同じ蟻の行列。中は選択の青をうすく）
+                    auto DrawChip = [&](int x1, int y1, int x2, int y2) {
+                        SetDrawBlendMode(DX_BLENDMODE_ALPHA, 150);
+                        DrawBox(x1, y1, x2 + 1, y2 + 1, UiTheme::Col(dtp.hot), TRUE);
+                        SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                        const unsigned int cw = GetColor(255, 255, 255), cb = GetColor(0, 0, 0);
+                        const int ph = UiTheme::AntsOffset(frame) / 2;
+                        int along = 0;
+                        auto Seg = [&](int ax, int ay, int bx, int by) {
+                            const int ddx = (bx > ax) - (bx < ax), ddy = (by > ay) - (by < ay);
+                            const int n = (bx - ax) * ddx + (by - ay) * ddy;
+                            for (int i = 0; i < n; i++, along++)
+                                DrawPixel(ax + ddx * i, ay + ddy * i, (((along + 4 - ph) / 2) % 2 == 0) ? cw : cb);
+                        };
+                        Seg(x1, y1, x2, y1); Seg(x2, y1, x2, y2); Seg(x2, y2, x1, y2); Seg(x1, y2, x1, y1);
+                    };
+
+                    // 行の窓（へこみ）と3つの行。上の行ほど手前（画像編集ソフトのレイヤー窓と同じ並び）
+                    UiTheme::Sunken({ ix1, LIST_Y1, ix2, LIST_Y2 }, dk ? dtp.well : dtp.field);
+                    const int rowOrder[3] = { LAYER_FRONT, LAYER_MID, LAYER_BACK };
+                    const int focusRow = lp.dragging ? lp.dropRow : lp.hoverRow;
+                    for (int r = 0; r < 3; r++) {
+                        const int L = rowOrder[r], li = L + 1;
+                        const int x1 = ix1 + 2, x2 = ix2 - 2, y1 = LIST_Y1 + 2 + ROW_H * r, y2 = y1 + ROW_H - 1;
+                        lp.rx1[li] = x1; lp.ry1[li] = y1; lp.rx2[li] = x2; lp.ry2[li] = y2;
+                        const bool cur = (player.layer == L);
+                        // 地：プレイヤーのいる行は「選ばれている」色（画像編集ソフトの、選んでいるレイヤーの行と同じ見せ方）
+                        if (cur) UiTheme::Fill({ x1, y1, x2, y2 }, dk ? dtp.sel : dtp.captionTo);
+                        // マウスが乗っている行（つかんでいる間は、離すと移る行）は白をうすく重ねる
+                        if (focusRow == li) {
+                            SetDrawBlendMode(DX_BLENDMODE_ALPHA, dk ? 40 : 70);
+                            DrawBox(x1, y1, x2 + 1, y2 + 1, GetColor(255, 255, 255), TRUE);
+                            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                        }
+                        // つかんだつまみを乗せている行は、選択の青い線で囲む（ここで離すとこの層へ移る）
+                        if (lp.dragging && lp.dropRow == li) DrawBox(x1, y1, x2 + 1, y2 + 1, UiTheme::Col(dtp.hot), FALSE);
+                        // 行の区切り線
+                        if (r < 2) UiTheme::HLine(x1, x2, y2, dk ? dtp.face : dtp.light);
+                        // 左端の色の帯（層の色）
+                        UiTheme::Fill({ x1 + 1, y1 + 3, x1 + 6, y2 - 3 }, layCol[li]);
+                        // 縮小画面：その層の絵（共通の地形を写した層は地形も）だけを小さく描く。
+                        // 画面全体を縮めると物が点のようになって見分けられなかったので、プレイヤーを中心に、見えている範囲の縦横半分だけを切り取る。
+                        // 地は明るい灰色（暗い地だと、暗い色のタイル・トゲが沈んで見えなかった）。
+                        // 層ごとの作業画面は、このフレームの世界の描画が描いたもの（DepthComposite のあとなので中身が残っている）。
+                        // 奥行きを使っていないフレーム（Vキーのズームアウト中など）は、空の窓だけ出す。
+                        {
+                            const int tx1 = x1 + TH_X, ty1 = y1 + (ROW_H - TH_H) / 2 - 1, tx2 = tx1 + TH_W, ty2 = ty1 + TH_H;
+                            UiTheme::Sunken({ tx1, ty1, tx2, ty2 }, UiTheme::Rgb{ 196, 196, 202 });
+                            if (g_depth.on && g_dscr.ready) {
+                                const int sw = g_dscr.w - DEPTH_MARGIN_X * 2, sh = g_dscr.h - DEPTH_MARGIN_Y * 2;
+                                const int cw = sw / 2, ch = sh / 2; // 切り取る大きさ
+                                int sx0 = (int)g_dscr.focusLX - cw / 2, sy0 = (int)g_dscr.focusLY - ch / 2;
+                                // 見えている範囲（余白の内側）からはみ出さないように寄せる
+                                if (sx0 < DEPTH_MARGIN_X) sx0 = DEPTH_MARGIN_X;
+                                if (sy0 < DEPTH_MARGIN_Y) sy0 = DEPTH_MARGIN_Y;
+                                if (sx0 > DEPTH_MARGIN_X + sw - cw) sx0 = DEPTH_MARGIN_X + sw - cw;
+                                if (sy0 > DEPTH_MARGIN_Y + sh - ch) sy0 = DEPTH_MARGIN_Y + sh - ch;
+                                SetDrawMode(DX_DRAWMODE_BILINEAR);
+                                SetDrawBlendMode(DX_BLENDMODE_PMA_ALPHA, 255);
+                                auto Put = [&](int hnd) {
+                                    DrawRectExtendGraph(tx1 + 2, ty1 + 2, tx2 - 1, ty2 - 1, sx0, sy0, cw, ch, hnd, TRUE);
+                                };
+                                if (g_dscr.slabIn[li] && g_dscr.used[DK_SLAB][1]) Put(g_dscr.scr[DK_SLAB][1]);
+                                if (g_dscr.used[DK_TILE][li]) Put(g_dscr.scr[DK_TILE][li]);
+                                if (g_dscr.used[DK_OBJ][li]) Put(g_dscr.scr[DK_OBJ][li]);
+                                SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                                SetDrawMode(DX_DRAWMODE_NEAREST);
+                            }
+                        }
+                        const int cyc = (y1 + y2) / 2;
+                        // プレイヤーのいる層：青い丸（「あなたはここ」）
+                        if (cur) {
+                            DrawCircle(x1 + DOT_X, cyc, 7, GetColor(30, 40, 110), TRUE);
+                            DrawCircle(x1 + DOT_X, cyc, 6, GetColor(122, 140, 255), TRUE);
+                        }
+                        // 選んでいる物がこの層にいれば、つまみを出す（別の行へドラッグすると、選んでいる物をその層へ移せる）
+                        bool selHere = false;
+                        for (auto* p : selectedPlayers) if (p->layer == L) selHere = true;
+                        for (auto* e : selectedEnemies) if (e->layer == L) selHere = true;
+                        for (auto* g : selectedGimmicks) if (!g->isTimelineCut && g->layer == L) selHere = true;
+                        lp.chipOn[li] = selHere;
+                        if (selHere) {
+                            lp.cx1[li] = x1 + CHIP_X; lp.cy1[li] = cyc - CHIP_S / 2;
+                            lp.cx2[li] = lp.cx1[li] + CHIP_S; lp.cy2[li] = lp.cy1[li] + CHIP_S;
+                            if (!lp.dragging) DrawChip(lp.cx1[li], lp.cy1[li], lp.cx2[li], lp.cy2[li]);
+                            // つかんでいる間は、元の場所には枠だけ残す（つまみ本体はマウスに付いていく）
+                            else DrawBox(lp.cx1[li], lp.cy1[li], lp.cx2[li] + 1, lp.cy2[li] + 1, UiTheme::Col(dtp.inkDim), FALSE);
+                        }
+                        // 層の名前：マウスが乗っている行だけ、行の右端に小さく出す（ふだんは文字を出さない）
+                        if (focusRow == li) {
+                            const char* nm = LayerName(L);
+                            UiFont::Draw(x2 - 6 - UiFont::Width(nm, 12), cyc - 7, nm, UiTheme::Col(dtp.ink), 12);
+                        }
+                    }
+
+                    // 下の段：▼（奥へ＝Q）と ▲（手前へ＝E）を右端に。文字は付けず三角だけ（キーは F1 の操作一覧にある）
+                    UiTheme::Etched(ix1, ix2, BAR_Y1 - 3);
+                    for (int k = 0; k < 2; k++) {
+                        const int bw = 24;
+                        const int x1 = ix2 - bw * (2 - k) - (k == 0 ? 2 : 0), x2 = x1 + bw - 1;
+                        lp.sx1[k] = x1; lp.sy1[k] = BAR_Y1; lp.sx2[k] = x2; lp.sy2[k] = BAR_Y2;
+                        const int lim = (k == 0) ? LAYER_BACK : LAYER_FRONT;
+                        const bool usable = (player.layer != lim); // 端にいるときは、その向きのボタンを薄くする
+                        const bool hov = usable && LayerPanel::In(hmx, hmy, x1, BAR_Y1, x2, BAR_Y2);
+                        if (hov && (GetMouseInput() & MOUSE_INPUT_LEFT)) UiTheme::Pressed({ x1, BAR_Y1, x2, BAR_Y2 });
+                        else UiTheme::Raised({ x1, BAR_Y1, x2, BAR_Y2 });
+                        if (hov) {
+                            SetDrawBlendMode(DX_BLENDMODE_ALPHA, 50);
+                            DrawBox(x1 + 2, BAR_Y1 + 2, x2 - 1, BAR_Y2 - 1, GetColor(255, 255, 255), TRUE);
+                            SetDrawBlendMode(DX_BLENDMODE_NOBLEND, 0);
+                        }
+                        const unsigned int tc = UiTheme::Col(usable ? dtp.ink : dtp.inkDim);
+                        const int cx = (x1 + x2) / 2, cy = (BAR_Y1 + BAR_Y2) / 2, h = 4;
+                        if (k == 0) DrawTriangle(cx - h - 1, cy - h / 2, cx + h + 1, cy - h / 2, cx, cy + h, tc, TRUE); // ▼
+                        else        DrawTriangle(cx - h - 1, cy + h / 2, cx + h + 1, cy + h / 2, cx, cy - h, tc, TRUE); // ▲
+                    }
+
+                    // つかんでいるつまみ：マウスに付いていく
+                    if (lp.dragging) DrawChip(hmx - CHIP_S / 2, hmy - CHIP_S / 2, hmx - CHIP_S / 2 + CHIP_S, hmy - CHIP_S / 2 + CHIP_S);
+                }
+                // 見出しの行のタブ（レイヤーのタブが使えるときだけ。使えないときは ColorGrade::Draw が見出し「画面全体」を描いている）
+                if (layerTabAvail) {
+                    for (int ti = 0; ti < 2; ti++) {
+                        const ColorGrade::Rect tr = DockTabRect(ti);
+                        const bool active = (g_dockTab == ti);
+                        const UiTheme::Box tb = { tr.x1, tr.y1, tr.x2, tr.y2 };
+                        UiTheme::Tab(tb, "", active);
+                        const char* label = (ti == DOCK_GRADE) ? "画面全体" : "レイヤー";
+                        if (active) UiFont::DrawBold((tr.x1 + tr.x2 + 1 - UiFont::WidthBold(label, 12)) / 2, UiTheme::TextTop(tb, 12), label, UiTheme::Col(dtp.ink), 12);
+                        else        UiFont::Draw((tr.x1 + tr.x2 + 1 - UiFont::Width(label, 12)) / 2, UiTheme::TextTop({ tr.x1, tr.y1 + 2, tr.x2, tr.y2 }, 12), label, UiTheme::Col(dtp.inkSub), 12);
+                    }
+                }
             }
 
             // ===== 下の時間操作ボタンと、説明カード（EditToolbar.h）=====

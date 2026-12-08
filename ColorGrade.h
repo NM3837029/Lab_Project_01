@@ -790,11 +790,13 @@ inline void DrawFineTab(const PanelState& st, int w) {
 //   locked        … このステージでは画面エフェクトが封印されている（中身の代わりに、そう書く）
 //   stageUsesFine … このステージに、コントラスト・彩度・色相・色温度を見るギミックがある（タブに「使う」の札）
 //   briPreview    … X / C を押している間の明るさ（0.3 / 1.7）。押していなければ負の値
+//   heading       … 枠の左上に見出し「画面全体」を描くか。false のときは見出しを描かない
+//                   （呼び出し側が、見出しの行にドックのタブ「画面全体｜レイヤー」を描く。DrawPixel.cpp の DOCK_* を参照）
 // 枠の作り（2000年代の編集ソフト風）：
 //   暗い灰色 … 立体の縁のページの左上に太字の「画面全体」　　明るい灰色 … グループ枠「画面全体」（2026-11-28 に「画面全体の色と明るさ」から短くした）
 //   その中に、リセットのボタン・タブ（色と明るさ｜細かい調整）・タブの中身・数値・判定の行
 inline void Draw(const PanelState& st, const PanelUi& ui, Resources& res, bool locked, int windowW,
-                 bool stageUsesFine, float briPreview) {
+                 bool stageUsesFine, float briPreview, bool heading = true) {
     const int w = windowW;
     const UiTheme::Palette& tp = UiTheme::P();
     const bool dark = (UiTheme::Current() == UiTheme::DARK);
@@ -804,9 +806,9 @@ inline void Draw(const PanelState& st, const PanelUi& ui, Resources& res, bool l
     if (dark) {
         UiTheme::Fill({ x1, kSecTop, x2, kSecBottom }, tp.faceIn);
         UiTheme::Bevel({ x1, kSecTop, x2, kSecBottom }, tp.hilite, tp.dark, tp.light, tp.shadow);
-        UiFont::DrawBold(ix1, kHeadY + 3, "画面全体", UiTheme::Col(tp.ink), 12);
+        if (heading) UiFont::DrawBold(ix1, kHeadY + 3, "画面全体", UiTheme::Col(tp.ink), 12);
     } else {
-        UiTheme::GroupBox({ x1, kSecTop + 4, x2, kSecBottom }, "画面全体");
+        UiTheme::GroupBox({ x1, kSecTop + 4, x2, kSecBottom }, heading ? "画面全体" : nullptr);
     }
     // リセット：盛り上がったボタン（押した直後の少しの間は押し込まれたボタン）
     {
